@@ -1,0 +1,4526 @@
+#import <UIKit/UIKit.h>
+#import <Foundation/Foundation.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <Security/Security.h>
+#import <AVFoundation/AVFoundation.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <dlfcn.h>
+#include "k2.h"
+#include "sig_zip.h"
+#import "sig_bridge.h"
+#include "ota_server.h"
+#import <objc/message.h>
+
+static void sig_log_crash(NSString *line);
+static void sig_installed_invalidate(void);
+
+#pragma mark - Helpers
+
+#pragma mark - Localization (en default, fr, es)
+
+static NSString *sig_lang(void) {
+    NSString *l = [NSUserDefaults.standardUserDefaults stringForKey:@"sigilo_lang"];
+    if (![l isEqualToString:@"fr"] && ![l isEqualToString:@"es"]) l = @"en";
+    return l;
+}
+
+static void sig_lang_set(NSString *l) {
+    if (![l isEqualToString:@"fr"] && ![l isEqualToString:@"es"]) l = @"en";
+    [NSUserDefaults.standardUserDefaults setObject:l forKey:@"sigilo_lang"];
+    [NSUserDefaults.standardUserDefaults synchronize];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"sigilo_lang_changed" object:nil];
+}
+
+static NSString *T(NSString *s) {
+    static NSDictionary *en = nil, *es = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        en = @{
+            @"Téléchargement échoué": @"Download failed",
+            @"Serveur a refusé le téléchargement (HTTP %ld)%@": @"Server refused the download (HTTP %ld)%@",
+            @"Fichier téléchargé vide ou invalide (%llu octets)": @"Downloaded file is empty or invalid (%llu bytes)",
+            @"La réponse du serveur n'est pas un IPA valide": @"The server response is not a valid IPA",
+            @"Lien invalide": @"Invalid link",
+            @"Sauvegarde IPA échouée : %@": @"Failed to save IPA: %@",
+            @"erreur inconnue": @"unknown error",
+            @"OK": @"OK",
+            @"Rechercher une app": @"Search for an app",
+            @"Extraction IPA échouée": @"IPA extraction failed",
+            @"Payload/*.app introuvable": @"Payload/*.app not found",
+            @"Info.plist illisible": @"Cannot read Info.plist",
+            @"Écriture Info.plist échouée": @"Failed to write Info.plist",
+            @"CFBundleExecutable manquant": @"CFBundleExecutable missing",
+            @"Copie %@ échouée": @"Failed to copy %@",
+            @"Injection %@ échouée": @"Failed to inject %@",
+            @"Aucun certificat importé : iOS refuse une app signée ad-hoc. Réglages → + : importe ton .p12 et ton .mobileprovision.": @"No certificate imported: iOS rejects ad-hoc signed apps. Settings → +: import your .p12 and .mobileprovision.",
+            @"Signature certificat échouée (cert/password/provision ?)": @"Certificate signing failed (cert/password/provision?)",
+            @"Création de l'IPA signée échouée": @"Failed to create signed IPA",
+            @"Signature": @"Signing",
+            @"En cours…": @"In progress…",
+            @"Échec signature": @"Signing failed",
+            @"Installation": @"Installing",
+            @"Préparation…": @"Preparing…",
+            @"Serveur d'installation local: erreur %d": @"Local install server: error %d",
+            @"URL de manifeste invalide": @"Invalid manifest URL",
+            @"Serveur de manifeste injoignable (api.palera.in). Vérifie la connexion Internet.": @"Manifest server unreachable (api.palera.in). Check your Internet connection.",
+            @"Échec installation": @"Installation failed",
+            @"iOS a refusé le lien d'installation": @"iOS refused the install link",
+            @"Installées": @"Installed",
+            @"Tri": @"Sort",
+            @"Tri : Z ↓": @"Sort: Z ↓",
+            @"Tri : Date ↓": @"Sort: Date ↓",
+            @"Tri : Date ↑": @"Sort: Date ↑",
+            @"Tri : Jour": @"Sort: Day",
+            @"Tri : 3 jours": @"Sort: 3 days",
+            @"Tri : Semaine": @"Sort: Week",
+            @"Tri : Mois": @"Sort: Month",
+            @"Installées ✓": @"Installed ✓",
+            @"Toutes les sources": @"All sources",
+            @"Défaut (A → Z)": @"Default (A → Z)",
+            @"Nom (Z → A)": @"Name (Z → A)",
+            @"Date : récente → ancienne": @"Date: newest → oldest",
+            @"Date : ancienne → récente": @"Date: oldest → newest",
+            @"Date : aujourd’hui": @"Date: today",
+            @"Date : 3 jours": @"Date: 3 days",
+            @"Date : cette semaine": @"Date: this week",
+            @"Date : ce mois": @"Date: this month",
+            @"source": @"source",
+            @"Presse-papiers vide": @"Clipboard empty",
+            @"Copie une liste d'URLs (une par ligne) puis réessaie.": @"Copy a list of URLs (one per line), then try again.",
+            @"Ces sources sont déjà importées.": @"These sources are already imported.",
+            @"Import échoué": @"Import failed",
+            @"Impossible d'enregistrer les sources.": @"Could not save the sources.",
+            @"Sources ajoutées": @"Sources added",
+            @"%ld ajoutée(s), %ld déjà présente(s).": @"%ld added, %ld already present.",
+            @"%ld source(s) ajoutée(s).": @"%ld source(s) added.",
+            @"Coller la liste copiée (%ld URLs)": @"Paste copied list (%ld URLs)",
+            @"Coller une liste d'URLs": @"Paste a list of URLs",
+            @"Ajouter par URL": @"Add by URL",
+            @"Importer un fichier .json": @"Import a .json file",
+            @"Supprimer une source importée": @"Delete an imported source",
+            @"Annuler": @"Cancel",
+            @"Source": @"Source",
+            @"Aucune source importée à supprimer.": @"No imported source to delete.",
+            @"Supprimer une source": @"Delete a source",
+            @"Ajouter une source": @"Add a source",
+            @"Nom + URL du JSON (AltStore, Feather, eSign…)": @"Name + JSON URL (AltStore, Feather, eSign…)",
+            @"Nom": @"Name",
+            @"https://…/apps.json": @"https://…/apps.json",
+            @"Ajouter": @"Add",
+            @"URL invalide": @"Invalid URL",
+            @"L'URL doit commencer par http:// ou https://": @"The URL must start with http:// or https://",
+            @"Impossible de copier le fichier source.": @"Could not copy the source file.",
+            @"fichier illisible": @"unreadable file",
+            @"réseau": @"network",
+            @"vide": @"empty",
+            @"%lu variantes": @"%lu variants",
+            @"Erreur": @"Error",
+            @"Pas de lien de téléchargement": @"No download link",
+            @"Téléchargement": @"Downloading",
+            @"IPA téléchargée": @"IPA downloaded",
+            @"Voir les fichiers": @"View files",
+            @"%@ (%@)\nVersion %@\nSource: %@\n": @"%@ (%@)\nVersion %@\nSource: %@\n",
+            @"Date : %@\n": @"Date: %@\n",
+            @"Télécharger l'IPA": @"Download IPA",
+            @"Copier le lien": @"Copy link",
+            @"Fermer": @"Close",
+            @"Installé ✓": @"Installed ✓",
+            @"Fichiers": @"Files",
+            @"Sélectionner": @"Select",
+            @"Supprimer (%lu)": @"Delete (%lu)",
+            @"Supprimer %lu fichier(s) ?": @"Delete %lu file(s)?",
+            @"Suppression définitive.": @"Permanent deletion.",
+            @"Supprimer": @"Delete",
+            @"Importer": @"Import",
+            @"IPA (.ipa)": @"IPA (.ipa)",
+            @"Tweak (.dylib)": @"Tweak (.dylib)",
+            @"Ignoré": @"Skipped",
+            @"Importés (%lu)": @"Imported (%lu)",
+            @"Signés (%lu)": @"Signed (%lu)",
+            @"Tweaks (%lu)": @"Tweaks (%lu)",
+            @"Aucune IPA importée": @"No imported IPA",
+            @"Aucune IPA signée": @"No signed IPA",
+            @"Aucun tweak": @"No tweak",
+            @"%.1f Mo": @"%.1f MB",
+            @"%.0f Ko": @"%.0f KB",
+            @"%llu o": @"%llu B",
+            @"Partager": @"Share",
+            @"Options": @"Options",
+            @"Modifier l'app": @"Edit app",
+            @"Vide = garder la valeur d'origine": @"Empty = keep original value",
+            @"Nom de l'app": @"App name",
+            @"Bundle ID": @"Bundle ID",
+            @"Version": @"Version",
+            @"Signer ad-hoc": @"Sign ad-hoc",
+            @"Signer : %@": @"Sign: %@",
+            @"Injecter %ld dylib(s) ?": @"Inject %ld dylib(s)?",
+            @"Oui, injecter": @"Yes, inject",
+            @"Non": @"No",
+            @"Chargement des sources…": @"Loading sources…",
+            @"%lu app(s) installée(s) • %lu mise(s) à jour": @"%lu app(s) installed • %lu update(s)",
+            @"Ne plus suivre": @"Stop tracking",
+            @"Mises à jour (%lu)": @"Updates (%lu)",
+            @"À jour (%lu)": @"Up to date (%lu)",
+            @"Hors sources (%lu)": @"Not in sources (%lu)",
+            @"Aucune appli suivie. Installe une appli via Sigilo : elle sera ajoutée ici automatiquement.": @"No tracked apps. Install an app via Sigilo: it will be added here automatically.",
+            @"Toutes les applis reconnues sont à jour.": @"All recognized apps are up to date.",
+            @"Pas dans les sources actuelles (ou nom/bundle différent).": @"Not in current sources (or different name/bundle).",
+            @"alternative %@ (%@) • %@": @"alternative %@ (%@) • %@",
+            @"%@ → %@ • %@": @"%@ → %@ • %@",
+            @"Alternative": @"Alternative",
+            @"Mettre à jour": @"Update",
+            @" • %lu alt.": @" • %lu alt.",
+            @"%@ • à jour • %@%@": @"%@ • up to date • %@%@",
+            @"%@ • hors sources": @"%@ • not in sources",
+            @"À jour : %@ (%@)": @"Up to date: %@ (%@)",
+            @"Version %@ • bundle %@\nPas présent dans les sources actuelles.": @"Version %@ • bundle %@\nNot in current sources.",
+            @"Aucune source disponible.": @"No sources available.",
+            @"Choisir la source / variante": @"Choose source / variant",
+            @"Mise à jour": @"Update",
+            @"Pas de lien de téléchargement dans la source.": @"No download link in the source.",
+            @"%@ : installer la variante %@ (%@) • %@ • %@": @"%@: install variant %@ (%@) • %@ • %@",
+            @"%@ : %@ → %@ (%@)": @"%@: %@ → %@ (%@)",
+            @"Installer l'alternative ?": @"Install the alternative?",
+            @"Mettre à jour ?": @"Update?",
+            @"Installer": @"Install",
+            @"Réglages": @"Settings",
+            @"Copie échouée": @"Copy failed",
+            @"Fichier non reconnu": @"Unrecognized file",
+            @"Sélectionne un .p12 (ou .pfx) et un .mobileprovision.": @"Select a .p12 (or .pfx) and a .mobileprovision.",
+            @"Choisis le .mobileprovision": @"Choose the .mobileprovision",
+            @"Choisis le .p12": @"Choose the .p12",
+            @"Le .p12 est gardé. Sélectionne maintenant le fichier .mobileprovision (un seul fichier).": @"The .p12 is kept. Now select the .mobileprovision file (one file only).",
+            @"Le .mobileprovision est gardé. Sélectionne maintenant le fichier .p12 (un seul fichier).": @"The .mobileprovision is kept. Now select the .p12 file (one file only).",
+            @"Choisir": @"Choose",
+            @"Mot de passe": @"Password",
+            @"Mot de passe du .p12 (laisse vide si aucun)": @"Password for the .p12 (leave empty if none)",
+            @"Valider": @"Confirm",
+            @"Mot de passe refusé": @"Password rejected",
+            @"Impossible d'ouvrir le .p12 avec ce mot de passe.\n%@": @"Cannot open the .p12 with this password.\n%@",
+            @"Erreur OpenSSL": @"OpenSSL error",
+            @"Réessayer": @"Retry",
+            @"Certificat ajouté": @"Certificate added",
+            @"Tu peux maintenant signer une IPA avec ce certificat.": @"You can now sign an IPA with this certificate.",
+            @"Certificats": @"Certificates",
+            @"Infos": @"Info",
+            @"Aucun certificat": @"No certificate",
+            @"Appuie sur + puis choisis le .p12 et le .mobileprovision (un par un ou ensemble)": @"Tap + then choose the .p12 and the .mobileprovision (one by one or together)",
+            @"p12 + mobileprovision (mot de passe en Keychain)": @"p12 + mobileprovision (password in Keychain)",
+            @"Toucher : diagnostic installées": @"Tap: installed apps diagnostic",
+            @"Stockage": @"Storage",
+            @"Documents/Importes, Signes, Tweaks, Certs": @"Documents/Importes, Signes, Tweaks, Certs",
+            @"Diagnostic installées": @"Installed apps diagnostic",
+            @"Supprimer ce certificat ?": @"Delete this certificate?",
+            @"Langue": @"Language",
+            @"Sources": @"Sources",
+            @"Mises à jour": @"Updates",
+            @"Mettre à jour tout (%lu)": @"Update all (%lu)",
+            @"Mises à jour groupées": @"Grouped updates",
+            @"Tout mettre à jour": @"Update all",
+            @"Mettre à jour %lu applis ?": @"Update %lu apps?",
+            @"Les applis téléchargées seront signées puis installées une par une.": @"Downloaded apps will be signed and installed one by one.",
+            @"Téléchargements en parallèle (3 max), puis signature et installation une par une.": @"Parallel downloads (max 3), then signing and installation one by one.",
+            @"Sauvegarde": @"Backup",
+            @"Exporter la config": @"Export config",
+            @"Importer la config": @"Import config",
+            @"Configuration exportée": @"Config exported",
+            @"Configuration restaurée": @"Config restored",
+            @"Fichier de configuration invalide": @"Invalid configuration file",
+            @"Impossible d'enregistrer la configuration.": @"Could not save configuration.",
+            @"%ld appli(s) suivie(s), %ld source(s) restaurée(s).": @"%ld tracked app(s), %ld source(s) restored.",
+            @"Certificats à réimporter manuellement (.p12 + .mobileprovision) : %ld": @"Certificates to re-import manually (.p12 + .mobileprovision): %ld",
+            @"Préférences, applis suivies, sources et noms des certificats (sans secrets).": @"Preferences, tracked apps, sources and certificate names (no secrets).",
+            @"Restore les préférences, applis suivies et sources. Les certificats doivent être réimportés manuellement.": @"Restores preferences, tracked apps and sources. Certificates must be re-imported manually.",
+            @"Téléchargement (%lu/%lu)": @"Downloading (%lu/%lu)",
+            @"Signature (%lu/%lu)": @"Signing (%lu/%lu)",
+            @"Installation (%lu/%lu)": @"Installing (%lu/%lu)",
+            @"Mises à jour terminées": @"Updates complete",
+            @"%lu appli(s) mise(s) à jour.": @"%lu app(s) updated.",
+            @"Installation non confirmée : mises à jour groupées arrêtées.": @"Install not confirmed: grouped updates stopped.",
+            @"Aucune mise à jour groupable.": @"No app to batch update.",
+            @"Exporter les sources": @"Export sources",
+            @"Restauration": @"Restore",
+            @"Sauvegarde introuvable ou invalide.": @"Backup missing or invalid.",
+            @"Sources restaurées": @"Sources restored",
+            @"%ld source(s) et %ld fichier(s) restauré(s).": @"%ld source(s) and %ld file(s) restored.",
+            @"%ld élément(s) restauré(s).": @"%ld item(s) restored.",
+            @"Aucune source à exporter.": @"No sources to export.",
+            @"Rechercher un fichier": @"Search files",
+            @"Aucun résultat": @"No results",
+            @"Re-signer": @"Re-sign",
+            @"Re-signer avec un certificat": @"Re-sign with a certificate",
+            @"Sauvegarde des sources": @"Sources backup",
+        };
+        es = @{
+            @"Téléchargement échoué": @"Error de descarga",
+            @"Serveur a refusé le téléchargement (HTTP %ld)%@": @"El servidor rechazó la descarga (HTTP %ld)%@",
+            @"Fichier téléchargé vide ou invalide (%llu octets)": @"Archivo descargado vacío o no válido (%llu bytes)",
+            @"La réponse du serveur n'est pas un IPA valide": @"La respuesta del servidor no es un IPA válido",
+            @"Lien invalide": @"Enlace no válido",
+            @"Sauvegarde IPA échouée : %@": @"Error al guardar el IPA: %@",
+            @"erreur inconnue": @"error desconocido",
+            @"OK": @"OK",
+            @"Rechercher une app": @"Buscar una app",
+            @"Extraction IPA échouée": @"Error al extraer el IPA",
+            @"Payload/*.app introuvable": @"Payload/*.app no encontrado",
+            @"Info.plist illisible": @"No se puede leer Info.plist",
+            @"Écriture Info.plist échouée": @"Error al escribir Info.plist",
+            @"CFBundleExecutable manquant": @"Falta CFBundleExecutable",
+            @"Copie %@ échouée": @"Error al copiar %@",
+            @"Injection %@ échouée": @"Error al inyectar %@",
+            @"Aucun certificat importé : iOS refuse une app signée ad-hoc. Réglages → + : importe ton .p12 et ton .mobileprovision.": @"No hay certificado importado: iOS rechaza apps firmadas ad-hoc. Ajustes → +: importa tu .p12 y tu .mobileprovision.",
+            @"Signature certificat échouée (cert/password/provision ?)": @"Error al firmar con el certificado (¿cert/contraseña/provision?)",
+            @"Création de l'IPA signée échouée": @"Error al crear el IPA firmado",
+            @"Signature": @"Firma",
+            @"En cours…": @"En curso…",
+            @"Échec signature": @"Error de firma",
+            @"Installation": @"Instalación",
+            @"Préparation…": @"Preparando…",
+            @"Serveur d'installation local: erreur %d": @"Servidor de instalación local: error %d",
+            @"URL de manifeste invalide": @"URL de manifiesto no válida",
+            @"Serveur de manifeste injoignable (api.palera.in). Vérifie la connexion Internet.": @"No se puede contactar con el servidor de manifiesto (api.palera.in). Comprueba tu conexión a Internet.",
+            @"Échec installation": @"Error de instalación",
+            @"iOS a refusé le lien d'installation": @"iOS rechazó el enlace de instalación",
+            @"Installées": @"Instaladas",
+            @"Tri": @"Orden",
+            @"Tri : Z ↓": @"Orden: Z ↓",
+            @"Tri : Date ↓": @"Orden: Fecha ↓",
+            @"Tri : Date ↑": @"Orden: Fecha ↑",
+            @"Tri : Jour": @"Orden: Día",
+            @"Tri : 3 jours": @"Orden: 3 días",
+            @"Tri : Semaine": @"Orden: Semana",
+            @"Tri : Mois": @"Orden: Mes",
+            @"Installées ✓": @"Instaladas ✓",
+            @"Toutes les sources": @"Todas las fuentes",
+            @"Défaut (A → Z)": @"Predeterminado (A → Z)",
+            @"Nom (Z → A)": @"Nombre (Z → A)",
+            @"Date : récente → ancienne": @"Fecha: reciente → antigua",
+            @"Date : ancienne → récente": @"Fecha: antigua → reciente",
+            @"Date : aujourd’hui": @"Fecha: hoy",
+            @"Date : 3 jours": @"Fecha: 3 días",
+            @"Date : cette semaine": @"Fecha: esta semana",
+            @"Date : ce mois": @"Fecha: este mes",
+            @"source": @"fuente",
+            @"Presse-papiers vide": @"Portapapeles vacío",
+            @"Copie une liste d'URLs (une par ligne) puis réessaie.": @"Copia una lista de URLs (una por línea) y vuelve a intentarlo.",
+            @"Ces sources sont déjà importées.": @"Estas fuentes ya están importadas.",
+            @"Import échoué": @"Error de importación",
+            @"Impossible d'enregistrer les sources.": @"No se pudieron guardar las fuentes.",
+            @"Sources ajoutées": @"Fuentes añadidas",
+            @"%ld ajoutée(s), %ld déjà présente(s).": @"%ld añadida(s), %ld ya presente(s).",
+            @"%ld source(s) ajoutée(s).": @"%ld fuente(s) añadida(s).",
+            @"Coller la liste copiée (%ld URLs)": @"Pegar la lista copiada (%ld URLs)",
+            @"Coller une liste d'URLs": @"Pegar una lista de URLs",
+            @"Ajouter par URL": @"Añadir por URL",
+            @"Importer un fichier .json": @"Importar un archivo .json",
+            @"Supprimer une source importée": @"Eliminar una fuente importada",
+            @"Annuler": @"Cancelar",
+            @"Source": @"Fuente",
+            @"Aucune source importée à supprimer.": @"No hay fuentes importadas que eliminar.",
+            @"Supprimer une source": @"Eliminar una fuente",
+            @"Ajouter une source": @"Añadir una fuente",
+            @"Nom + URL du JSON (AltStore, Feather, eSign…)": @"Nombre + URL del JSON (AltStore, Feather, eSign…)",
+            @"Nom": @"Nombre",
+            @"https://…/apps.json": @"https://…/apps.json",
+            @"Ajouter": @"Añadir",
+            @"URL invalide": @"URL no válida",
+            @"L'URL doit commencer par http:// ou https://": @"La URL debe empezar por http:// o https://",
+            @"Impossible de copier le fichier source.": @"No se pudo copiar el archivo de origen.",
+            @"fichier illisible": @"archivo ilegible",
+            @"réseau": @"red",
+            @"vide": @"vacío",
+            @"%lu variantes": @"%lu variantes",
+            @"Erreur": @"Error",
+            @"Pas de lien de téléchargement": @"Sin enlace de descarga",
+            @"Téléchargement": @"Descargando",
+            @"IPA téléchargée": @"IPA descargado",
+            @"Voir les fichiers": @"Ver archivos",
+            @"%@ (%@)\nVersion %@\nSource: %@\n": @"%@ (%@)\nVersión %@\nFuente: %@\n",
+            @"Date : %@\n": @"Fecha: %@\n",
+            @"Télécharger l'IPA": @"Descargar el IPA",
+            @"Copier le lien": @"Copiar enlace",
+            @"Fermer": @"Cerrar",
+            @"Installé ✓": @"Instalado ✓",
+            @"Fichiers": @"Archivos",
+            @"Sélectionner": @"Seleccionar",
+            @"Supprimer (%lu)": @"Eliminar (%lu)",
+            @"Supprimer %lu fichier(s) ?": @"¿Eliminar %lu archivo(s)?",
+            @"Suppression définitive.": @"Eliminación permanente.",
+            @"Supprimer": @"Eliminar",
+            @"Importer": @"Importar",
+            @"IPA (.ipa)": @"IPA (.ipa)",
+            @"Tweak (.dylib)": @"Tweak (.dylib)",
+            @"Ignoré": @"Omitido",
+            @"Importés (%lu)": @"Importados (%lu)",
+            @"Signés (%lu)": @"Firmados (%lu)",
+            @"Tweaks (%lu)": @"Tweaks (%lu)",
+            @"Aucune IPA importée": @"Ningún IPA importado",
+            @"Aucune IPA signée": @"Ningún IPA firmado",
+            @"Aucun tweak": @"Ningún tweak",
+            @"%.1f Mo": @"%.1f MB",
+            @"%.0f Ko": @"%.0f KB",
+            @"%llu o": @"%llu B",
+            @"Partager": @"Compartir",
+            @"Options": @"Opciones",
+            @"Modifier l'app": @"Editar app",
+            @"Vide = garder la valeur d'origine": @"Vacío = mantener el valor original",
+            @"Nom de l'app": @"Nombre de la app",
+            @"Bundle ID": @"Bundle ID",
+            @"Version": @"Versión",
+            @"Signer ad-hoc": @"Firmar ad-hoc",
+            @"Signer : %@": @"Firmar: %@",
+            @"Injecter %ld dylib(s) ?": @"¿Inyectar %ld dylib(s)?",
+            @"Oui, injecter": @"Sí, inyectar",
+            @"Non": @"No",
+            @"Chargement des sources…": @"Cargando fuentes…",
+            @"%lu app(s) installée(s) • %lu mise(s) à jour": @"%lu app(s) instalada(s) • %lu actualización(es)",
+            @"Ne plus suivre": @"Dejar de seguir",
+            @"Mises à jour (%lu)": @"Actualizaciones (%lu)",
+            @"À jour (%lu)": @"Al día (%lu)",
+            @"Hors sources (%lu)": @"Fuera de fuentes (%lu)",
+            @"Aucune appli suivie. Installe une appli via Sigilo : elle sera ajoutée ici automatiquement.": @"No hay apps seguidas. Instala una app mediante Sigilo: se añadirá aquí automáticamente.",
+            @"Toutes les applis reconnues sont à jour.": @"Todas las apps reconocidas están al día.",
+            @"Pas dans les sources actuelles (ou nom/bundle différent).": @"No está en las fuentes actuales (o nombre/bundle distinto).",
+            @"alternative %@ (%@) • %@": @"alternativa %@ (%@) • %@",
+            @"%@ → %@ • %@": @"%@ → %@ • %@",
+            @"Alternative": @"Alternativa",
+            @"Mettre à jour": @"Actualizar",
+            @" • %lu alt.": @" • %lu alt.",
+            @"%@ • à jour • %@%@": @"%@ • al día • %@%@",
+            @"%@ • hors sources": @"%@ • fuera de fuentes",
+            @"À jour : %@ (%@)": @"Al día: %@ (%@)",
+            @"Version %@ • bundle %@\nPas présent dans les sources actuelles.": @"Versión %@ • bundle %@\nNo está en las fuentes actuales.",
+            @"Aucune source disponible.": @"No hay fuentes disponibles.",
+            @"Choisir la source / variante": @"Elegir fuente / variante",
+            @"Mise à jour": @"Actualización",
+            @"Pas de lien de téléchargement dans la source.": @"No hay enlace de descarga en la fuente.",
+            @"%@ : installer la variante %@ (%@) • %@ • %@": @"%@: instalar la variante %@ (%@) • %@ • %@",
+            @"%@ : %@ → %@ (%@)": @"%@: %@ → %@ (%@)",
+            @"Installer l'alternative ?": @"¿Instalar la alternativa?",
+            @"Mettre à jour ?": @"¿Actualizar?",
+            @"Installer": @"Instalar",
+            @"Réglages": @"Ajustes",
+            @"Copie échouée": @"Error al copiar",
+            @"Fichier non reconnu": @"Archivo no reconocido",
+            @"Sélectionne un .p12 (ou .pfx) et un .mobileprovision.": @"Selecciona un .p12 (o .pfx) y un .mobileprovision.",
+            @"Choisis le .mobileprovision": @"Elige el .mobileprovision",
+            @"Choisis le .p12": @"Elige el .p12",
+            @"Le .p12 est gardé. Sélectionne maintenant le fichier .mobileprovision (un seul fichier).": @"Se ha guardado el .p12. Ahora selecciona el archivo .mobileprovision (solo un archivo).",
+            @"Le .mobileprovision est gardé. Sélectionne maintenant le fichier .p12 (un seul fichier).": @"Se ha guardado el .mobileprovision. Ahora selecciona el archivo .p12 (solo un archivo).",
+            @"Choisir": @"Elegir",
+            @"Mot de passe": @"Contraseña",
+            @"Mot de passe du .p12 (laisse vide si aucun)": @"Contraseña del .p12 (déjala vacía si no hay)",
+            @"Valider": @"Confirmar",
+            @"Mot de passe refusé": @"Contraseña rechazada",
+            @"Impossible d'ouvrir le .p12 avec ce mot de passe.\n%@": @"No se puede abrir el .p12 con esta contraseña.\n%@",
+            @"Erreur OpenSSL": @"Error de OpenSSL",
+            @"Réessayer": @"Reintentar",
+            @"Certificat ajouté": @"Certificado añadido",
+            @"Tu peux maintenant signer une IPA avec ce certificat.": @"Ya puedes firmar un IPA con este certificado.",
+            @"Certificats": @"Certificados",
+            @"Infos": @"Información",
+            @"Aucun certificat": @"Ningún certificado",
+            @"Appuie sur + puis choisis le .p12 et le .mobileprovision (un par un ou ensemble)": @"Pulsa + y elige el .p12 y el .mobileprovision (uno a uno o juntos)",
+            @"p12 + mobileprovision (mot de passe en Keychain)": @"p12 + mobileprovision (contraseña en Keychain)",
+            @"Toucher : diagnostic installées": @"Tocar: diagnóstico de instaladas",
+            @"Stockage": @"Almacenamiento",
+            @"Documents/Importes, Signes, Tweaks, Certs": @"Documents/Importes, Signes, Tweaks, Certs",
+            @"Diagnostic installées": @"Diagnóstico de instaladas",
+            @"Supprimer ce certificat ?": @"¿Eliminar este certificado?",
+            @"Langue": @"Idioma",
+            @"Sources": @"Fuentes",
+            @"Mises à jour": @"Actualizaciones",
+            @"Mettre à jour tout (%lu)": @"Actualizar todo (%lu)",
+            @"Mises à jour groupées": @"Actualizaciones agrupadas",
+            @"Tout mettre à jour": @"Actualizar todo",
+            @"Mettre à jour %lu applis ?": @"¿Actualizar %lu apps?",
+            @"Les applis téléchargées seront signées puis installées une par une.": @"Las apps descargadas se firmarán e instalarán una por una.",
+            @"Téléchargements en parallèle (3 max), puis signature et installation une par une.": @"Descargas en paralelo (máx. 3), luego firma e instalación una por una.",
+            @"Sauvegarde": @"Copia de seguridad",
+            @"Exporter la config": @"Exportar configuración",
+            @"Importer la config": @"Importar configuración",
+            @"Configuration exportée": @"Configuración exportada",
+            @"Configuration restaurée": @"Configuración restaurada",
+            @"Fichier de configuration invalide": @"Archivo de configuración no válido",
+            @"Impossible d'enregistrer la configuration.": @"No se pudo guardar la configuración.",
+            @"%ld appli(s) suivie(s), %ld source(s) restaurée(s).": @"%ld app(s) seguidas, %ld fuente(s) restaurada(s).",
+            @"Certificats à réimporter manuellement (.p12 + .mobileprovision) : %ld": @"Certificados a reimportar manualmente (.p12 + .mobileprovision): %ld",
+            @"Préférences, applis suivies, sources et noms des certificats (sans secrets).": @"Preferencias, apps seguidas, fuentes y nombres de certificados (sin secretos).",
+            @"Restore les préférences, applis suivies et sources. Les certificats doivent être réimportés manuellement.": @"Restaura preferencias, apps seguidas y fuentes. Los certificados deben reimportarse manualmente.",
+            @"Téléchargement (%lu/%lu)": @"Descargando (%lu/%lu)",
+            @"Signature (%lu/%lu)": @"Firmando (%lu/%lu)",
+            @"Installation (%lu/%lu)": @"Instalando (%lu/%lu)",
+            @"Mises à jour terminées": @"Actualizaciones completadas",
+            @"%lu appli(s) mise(s) à jour.": @"%lu app(s) actualizada(s).",
+            @"Installation non confirmée : mises à jour groupées arrêtées.": @"Instalación no confirmada: actualizaciones agrupadas detenidas.",
+            @"Aucune mise à jour groupable.": @"Ninguna app para actualizar en grupo.",
+            @"Exporter les sources": @"Exportar fuentes",
+            @"Restauration": @"Restauración",
+            @"Sauvegarde introuvable ou invalide.": @"Copia no encontrada o no válida.",
+            @"Sources restaurées": @"Fuentes restauradas",
+            @"%ld source(s) et %ld fichier(s) restauré(s).": @"%ld fuente(s) y %ld archivo(s) restaurado(s).",
+            @"%ld élément(s) restauré(s).": @"%ld elemento(s) restaurado(s).",
+            @"Aucune source à exporter.": @"Ninguna fuente para exportar.",
+            @"Rechercher un fichier": @"Buscar un archivo",
+            @"Aucun résultat": @"Sin resultados",
+            @"Re-signer": @"Volver a firmar",
+            @"Re-signer avec un certificat": @"Volver a firmar con un certificado",
+            @"Sauvegarde des sources": @"Copia de fuentes",
+        };
+    });
+    NSString *l = sig_lang();
+    if ([l isEqualToString:@"fr"]) return s;
+    NSDictionary *d = [l isEqualToString:@"es"] ? es : en;
+    return d[s] ?: s;
+}
+
+
+static AVAudioEngine *g_keepEngine = nil;
+static AVAudioSourceNode *g_keepSourceNode = nil;
+static BOOL g_keepRunning = NO;
+static UIBackgroundTaskIdentifier g_installBgTask = 0;
+static BOOL g_hasBgTask = NO;
+static dispatch_source_t g_installTimer = nil;
+
+static void sig_keepalive_start(void) {
+    if (g_keepRunning) return;
+    @try {
+        AVAudioSession *session = AVAudioSession.sharedInstance;
+        [session setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+        [session setActive:YES error:nil];
+        if (!g_keepEngine) g_keepEngine = [[AVAudioEngine alloc] init];
+        if (!g_keepSourceNode) {
+            g_keepSourceNode = [[AVAudioSourceNode alloc] initWithRenderBlock:^OSStatus(BOOL *isSilence, const AudioTimeStamp *ts, AVAudioFrameCount frameCount, AudioBufferList *outputData) {
+                for (UInt32 i = 0; i < outputData->mNumberBuffers; i++)
+                    memset(outputData->mBuffers[i].mData, 0, outputData->mBuffers[i].mDataByteSize);
+                if (isSilence) *isSilence = YES;
+                return noErr;
+            }];
+            [g_keepEngine attachNode:g_keepSourceNode];
+            [g_keepEngine connect:g_keepSourceNode to:g_keepEngine.mainMixerNode format:nil];
+        }
+        g_keepEngine.mainMixerNode.outputVolume = 0;
+        NSError *e = nil;
+        if ([g_keepEngine startAndReturnError:&e]) g_keepRunning = YES;
+    } @catch (NSException *ex) { g_keepRunning = NO; }
+}
+
+static void sig_keepalive_stop(void) {
+    if (!g_keepRunning) return;
+    g_keepRunning = NO;
+    [g_keepEngine stop];
+    [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+}
+
+static void sig_install_watch_stop(void) {
+    if (g_installTimer) { dispatch_source_cancel(g_installTimer); g_installTimer = nil; }
+    if (g_hasBgTask) {
+        g_hasBgTask = NO;
+        [[UIApplication sharedApplication] endBackgroundTask:g_installBgTask];
+        g_installBgTask = 0;
+    }
+    sig_keepalive_stop();
+}
+
+static void sig_install_watch_start(void) {
+    sig_install_watch_stop();
+    sig_keepalive_start();
+    g_installBgTask = [[UIApplication sharedApplication] beginBackgroundTaskWithName:@"sigilo-install" expirationHandler:^{ sig_install_watch_stop(); }];
+    g_hasBgTask = (g_installBgTask != UIBackgroundTaskInvalid);
+    g_installTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(g_installTimer, dispatch_time(DISPATCH_TIME_NOW, 1000 * NSEC_PER_MSEC), 1000 * NSEC_PER_MSEC, 500 * NSEC_PER_MSEC);
+    __block NSUInteger ticks = 0;
+    dispatch_source_set_event_handler(g_installTimer, ^{
+        ticks++;
+        if (sig_ota_delivered()) {
+            sig_installed_invalidate();
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"sigilo_catalog_changed" object:nil];
+            sig_install_watch_stop();
+        } else if (ticks > 900) sig_install_watch_stop();
+    });
+    dispatch_resume(g_installTimer);
+}
+
+static NSString *cache_file(NSString *dir, NSString *url) {
+    uint64_t h = 1469598103934665603ULL;
+    const char *s = url.UTF8String; size_t n = strlen(s);
+    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
+    return [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx", (unsigned long long)h]];
+}
+
+static NSString *sig_docs(NSString *sub) {
+    NSString *d = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:sub];
+    [[NSFileManager defaultManager] createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
+    return d;
+}
+
+// Persistent cache in Application Support (not purged by iOS like Caches).
+// Migrates the old Caches folder with the same name once if it exists.
+static NSString *sig_persistent_cache_dir(NSString *name) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *lib = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *base = [lib stringByAppendingPathComponent:@"Application Support"];
+    NSString *d = [base stringByAppendingPathComponent:name];
+    if (![fm fileExistsAtPath:d]) {
+        NSString *old = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:old]) {
+            [fm createDirectoryAtPath:base withIntermediateDirectories:YES attributes:nil error:nil];
+            if (![fm moveItemAtPath:old toPath:d error:nil]) [fm copyItemAtPath:old toPath:d error:nil];
+        }
+    }
+    [fm createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
+    return d;
+}
+
+static NSString *sig_safe(NSString *s) {
+    NSMutableString *o = [NSMutableString string];
+    NSCharacterSet *ok = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    for (NSUInteger i = 0; i < s.length; i++) {
+        unichar c = [s characterAtIndex:i];
+        if ([ok characterIsMember:c]) [o appendFormat:@"%C", c];
+        else if (![o hasSuffix:@"_"]) [o appendString:@"_"];
+    }
+    return o.length ? o : @"app";
+}
+
+
+static BOOL sig_save_download(NSURL *loc, NSString *dest, NSError **outErr) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dir = [dest stringByDeletingLastPathComponent];
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm removeItemAtPath:dest error:nil];
+    NSError *e = nil;
+    if ([fm moveItemAtURL:loc toURL:[NSURL fileURLWithPath:dest] error:&e]) return YES;
+    [fm removeItemAtPath:dest error:nil];
+    NSError *e2 = nil;
+    if ([fm copyItemAtURL:loc toURL:[NSURL fileURLWithPath:dest] error:&e2]) {
+        [fm removeItemAtURL:loc error:nil];
+        return YES;
+    }
+    if (outErr) *outErr = e ?: e2;
+    return NO;
+}
+
+
+static NSDictionary *g_sig_dl_headers = nil;
+static NSURLSession *g_sig_dl_session = nil;
+static id g_sig_dl_delegate = nil;
+static NSObject *g_sig_dl_lock = nil;
+
+@interface SigDownloadRedirect : NSObject <NSURLSessionTaskDelegate>
+@end
+@implementation SigDownloadRedirect
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    sig_log_crash([NSString stringWithFormat:@"REDIR http=%ld host=%@ -> %@",(long)response.statusCode,task.originalRequest.URL.host ?: @"?",request.URL.host ?: @"?"]);
+    NSMutableURLRequest *r = [request mutableCopy];
+    NSDictionary *h = nil;
+    @synchronized(g_sig_dl_lock) { h = g_sig_dl_headers; }
+    for (NSString *k in h) [r setValue:h[k] forHTTPHeaderField:k];
+    completionHandler(r);
+}
+@end
+
+static NSDictionary *sig_download_headers(NSString *urlStr) {
+    NSString *ver = UIDevice.currentDevice.systemVersion ?: @"26.0";
+    NSString *vus = [ver stringByReplacingOccurrencesOfString:@"." withString:@"_"];
+    NSString *ua = [NSString stringWithFormat:@"Mozilla/5.0 (iPhone; CPU iPhone OS %@ like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/%@ Mobile/15E148 Safari/604.1", vus, ver];
+    NSURL *u = [NSURL URLWithString:urlStr];
+    NSString *ref = [NSString stringWithFormat:@"%@://%@/", u.scheme ?: @"https", u.host ?: @""];
+    return @{@"User-Agent": ua,
+             @"Accept": @"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+             @"Accept-Language": @"fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+             @"Referer": ref};
+}
+
+static NSURLRequest *sig_download_request(NSString *urlStr) {
+    NSURL *u = [NSURL URLWithString:urlStr];
+    if (!u) return nil;
+    NSDictionary *h = sig_download_headers(urlStr);
+    if (!g_sig_dl_lock) g_sig_dl_lock = [NSObject new];
+    @synchronized(g_sig_dl_lock) { g_sig_dl_headers = h; }
+    if (!g_sig_dl_session) {
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.timeoutIntervalForRequest = 180;
+        cfg.timeoutIntervalForResource = 3600;
+        cfg.HTTPAdditionalHeaders = h;
+        g_sig_dl_delegate = [SigDownloadRedirect new];
+        g_sig_dl_session = [NSURLSession sessionWithConfiguration:cfg delegate:g_sig_dl_delegate delegateQueue:nil];
+    }
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:u cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:180];
+    for (NSString *k in h) [r setValue:h[k] forHTTPHeaderField:k];
+    return r;
+}
+
+static NSString *sig_dl_body_snippet(NSURL *loc) {
+    if (!loc) return @"";
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:loc.path];
+    NSData *d = [fh readDataOfLength:240];
+    [fh closeFile];
+    if (!d.length) return @"";
+    NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @"";
+    s = [s stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+    return s.length > 180 ? [s substringToIndex:180] : s;
+}
+
+// Verify the response before saving: HTTP 200, non-empty file, ZIP header (PK).
+static NSString *sig_check_download(NSURL *loc, NSURLResponse *resp, NSError *err) {
+    if (err || !loc) return err.localizedDescription ?: T(@"Téléchargement échoué");
+    NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+    unsigned long long sz = [[[NSFileManager defaultManager] attributesOfItemAtPath:loc.path error:nil] fileSize];
+    NSString *snippet = code != 200 ? sig_dl_body_snippet(loc) : @"";
+    sig_log_crash([NSString stringWithFormat:@"DL http=%ld size=%llu host=%@ body=%@", (long)code, sz, resp.URL.host ?: @"?", snippet]);
+    if (code != 200) {
+        NSString *extra = (snippet.length && [snippet rangeOfString:@"<"].location == NSNotFound) ? [NSString stringWithFormat:@" — %@", snippet] : @"";
+        return [NSString stringWithFormat:T(@"Serveur a refusé le téléchargement (HTTP %ld)%@"), (long)code, extra];
+    }
+    if (sz < 1024) return [NSString stringWithFormat:T(@"Fichier téléchargé vide ou invalide (%llu octets)"), sz];
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:loc.path];
+    NSData *magic = [fh readDataOfLength:2];
+    [fh closeFile];
+    const unsigned char *mb = magic.bytes;
+    if (magic.length < 2 || !(mb[0] == 'P' && mb[1] == 'K'))
+        return T(@"La réponse du serveur n'est pas un IPA valide");
+    return nil;
+}
+
+static BOOL sig_is_sidelix_url(NSString *urlStr) {
+    NSString *h = [NSURL URLWithString:urlStr].host.lowercaseString ?: @"";
+    return [h hasSuffix:@".sidelix.vip"] || [h hasSuffix:@".nabzclan.vip"];
+}
+
+static NSString *sig_proxy_download_url(NSString *urlStr) {
+    NSCharacterSet *ok = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+    NSData *d = [urlStr dataUsingEncoding:NSUTF8StringEncoding];
+    const unsigned char *b = d.bytes;
+    NSMutableString *enc = [NSMutableString string];
+    for (NSUInteger i = 0; i < d.length; i++) {
+        if ([ok characterIsMember:b[i]]) [enc appendFormat:@"%c", b[i]];
+        else [enc appendFormat:@"%%%02X", b[i]];
+    }
+    return [NSString stringWithFormat:@"https://sasha-marieterehorst.me/ipa?url=%@", enc];
+}
+
+// Full download: direct request, then fallback through the home relay on 403 Sidelix/Nabzclan.
+static void sig_run_download(NSString *urlStr, NSString *dest, void (^done)(NSString *errMsg, NSString *dest)) {
+    NSURLRequest *req = sig_download_request(urlStr);
+    if (!req) { done(T(@"Lien invalide"), nil); return; }
+    NSURLSession *dlSess = g_sig_dl_session ?: NSURLSession.sharedSession;
+    [[dlSess downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
+        NSString *errMsg = sig_check_download(loc, resp, err);
+        BOOL sidelixBlocked = errMsg && ([errMsg rangeOfString:@"HTTP 403"].location != NSNotFound ||
+            [errMsg rangeOfString:@"HTTP 429"].location != NSNotFound ||
+            [errMsg rangeOfString:@"HTTP 502"].location != NSNotFound ||
+            [errMsg rangeOfString:@"HTTP 503"].location != NSNotFound);
+        if (sidelixBlocked && sig_is_sidelix_url(urlStr)) {
+            NSString *purl = sig_proxy_download_url(urlStr);
+            sig_log_crash([NSString stringWithFormat:@"DL proxy %@", purl]);
+            NSURLRequest *preq = sig_download_request(purl);
+            [[dlSess downloadTaskWithRequest:preq completionHandler:^(NSURL *ploc, NSURLResponse *presp, NSError *perr) {
+                NSString *pErr = sig_check_download(ploc, presp, perr);
+                if (pErr) { done(pErr, nil); return; }
+                NSError *se = nil;
+                if (!sig_save_download(ploc, dest, &se)) { done([NSString stringWithFormat:T(@"Sauvegarde IPA échouée : %@"), se.localizedDescription ?: T(@"erreur inconnue")], nil); return; }
+                done(nil, dest);
+            }] resume];
+            return;
+        }
+        if (errMsg) { done(errMsg, nil); return; }
+        NSError *se = nil;
+        if (!sig_save_download(loc, dest, &se)) { done([NSString stringWithFormat:T(@"Sauvegarde IPA échouée : %@"), se.localizedDescription ?: T(@"erreur inconnue")], nil); return; }
+        done(nil, dest);
+    }] resume];
+}
+
+static void sig_alert(UIViewController *vc, NSString *title, NSString *msg) {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+    dispatch_async(dispatch_get_main_queue(), ^{ [vc presentViewController:a animated:YES completion:nil]; });
+}
+
+#pragma mark - Theme Liquid Glass (iOS 27)
+
+static UIColor *sig_card_color(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.075];
+        return UIColor.whiteColor;
+    }];
+}
+
+static UIColor *sig_field_color(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.09];
+        return [UIColor colorWithRed:0.906 green:0.906 blue:0.925 alpha:1];
+    }];
+}
+
+static UIColor *sig_stroke_color(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.14];
+        return [UIColor colorWithRed:0 green:0 blue:0 alpha:0.07];
+    }];
+}
+
+#pragma mark - Theme App Store (concept 1, dynamique clair/sombre)
+
+static UIColor *sig_page_card_color(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.075];
+        return UIColor.whiteColor;
+    }];
+}
+static UIColor *sig_chip_bg_color(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.09];
+        return UIColor.whiteColor;
+    }];
+}
+static UIColor *sig_chip_text_color(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:0.90 green:0.91 blue:0.93 alpha:1];
+        return [UIColor colorWithRed:0.227 green:0.227 blue:0.235 alpha:1];
+    }];
+}
+static UIColor *sig_pill_bg_color(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.09];
+        return [UIColor colorWithRed:0.949 green:0.949 blue:0.969 alpha:1];
+    }];
+}
+static UIColor *sig_pill_text_color(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:0.72 green:0.74 blue:0.78 alpha:1];
+        return [UIColor colorWithRed:0.39 green:0.39 blue:0.40 alpha:1];
+    }];
+}
+static UIColor *sig_tabbar_bg_color(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:0.067 green:0.075 blue:0.094 alpha:0.98];
+        return [UIColor colorWithRed:0.976 green:0.976 blue:0.976 alpha:0.98];
+    }];
+}
+static UIColor *sig_separator_color(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.12];
+        return [UIColor colorWithRed:0 green:0 blue:0 alpha:0.12];
+    }];
+}
+
+@interface SigBackgroundView : UIView
+@end
+@implementation SigBackgroundView {
+    CAGradientLayer *_base;
+    CAGradientLayer *_glowA;
+    CAGradientLayer *_glowB;
+    CAGradientLayer *_glowC;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        _base = [CAGradientLayer layer];
+        _base.startPoint = CGPointMake(0.5, 0.0); _base.endPoint = CGPointMake(0.5, 1.0);
+        [self.layer addSublayer:_base];
+        _glowA = [CAGradientLayer layer];
+        _glowA.type = kCAGradientLayerRadial;
+        _glowA.startPoint = CGPointMake(0.5, 0.5); _glowA.endPoint = CGPointMake(1.0, 1.0);
+        [self.layer addSublayer:_glowA];
+        _glowB = [CAGradientLayer layer];
+        _glowB.type = kCAGradientLayerRadial;
+        _glowB.startPoint = CGPointMake(0.5, 0.5); _glowB.endPoint = CGPointMake(1.0, 1.0);
+        [self.layer addSublayer:_glowB];
+        _glowC = [CAGradientLayer layer];
+        _glowC.type = kCAGradientLayerRadial;
+        _glowC.startPoint = CGPointMake(0.5, 0.5); _glowC.endPoint = CGPointMake(1.0, 1.0);
+        [self.layer addSublayer:_glowC];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    _base.frame = self.bounds;
+    _glowA.frame = CGRectMake(w * 0.30, -h * 0.12, w * 1.15, h * 0.55);
+    _glowB.frame = CGRectMake(-w * 0.50, h * 0.20, w * 1.15, h * 0.60);
+    _glowC.frame = CGRectMake(w * 0.25, h * 0.58, w * 1.05, h * 0.50);
+    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    _base.colors = dark ? @[(id)[UIColor colorWithRed:0.065 green:0.075 blue:0.11 alpha:1].CGColor,
+                            (id)[UIColor colorWithRed:0.025 green:0.03 blue:0.05 alpha:1].CGColor]
+                        : @[(id)[UIColor colorWithRed:0.95 green:0.965 blue:1.0 alpha:1].CGColor,
+                            (id)[UIColor colorWithRed:0.90 green:0.925 blue:0.975 alpha:1].CGColor];
+    _glowA.colors = @[(id)[UIColor colorWithRed:0.22 green:0.42 blue:1.0 alpha:(dark ? 0.30 : 0.20)].CGColor,
+                      (id)[UIColor colorWithRed:0.22 green:0.42 blue:1.0 alpha:0].CGColor];
+    _glowB.colors = @[(id)[UIColor colorWithRed:0.62 green:0.30 blue:1.0 alpha:(dark ? 0.24 : 0.16)].CGColor,
+                      (id)[UIColor colorWithRed:0.62 green:0.30 blue:1.0 alpha:0].CGColor];
+    _glowC.colors = @[(id)[UIColor colorWithRed:0.15 green:0.72 blue:0.95 alpha:(dark ? 0.18 : 0.13)].CGColor,
+                      (id)[UIColor colorWithRed:0.15 green:0.72 blue:0.95 alpha:0].CGColor];
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)prev {
+    [super traitCollectionDidChange:prev];
+    [self setNeedsLayout];
+}
+@end
+
+static void sig_apply_bg(UIViewController *vc) {
+    vc.view.backgroundColor = UIColor.clearColor;
+    SigBackgroundView *bg = [[SigBackgroundView alloc] initWithFrame:vc.view.bounds];
+    bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [vc.view insertSubview:bg atIndex:0];
+}
+
+@interface SigGlassView : UIVisualEffectView
+@end
+@implementation SigGlassView
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.clipsToBounds = YES;
+        self.layer.borderWidth = 0.8;
+        [self refreshTheme];
+    }
+    return self;
+}
+- (void)refreshTheme {
+    self.layer.borderColor = sig_stroke_color().CGColor;
+    self.contentView.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.06];
+        return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.55];
+    }];
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)prev {
+    [super traitCollectionDidChange:prev];
+    [self refreshTheme];
+}
+@end
+
+#pragma mark - Barre de recherche capsule (design plat, sans verre)
+
+@interface SigSearchBar : UIView <UITextFieldDelegate>
+@property (nonatomic, copy) void (^onChange)(NSString *query);
+@property (strong, nonatomic) UITextField *field;
+@property (strong, nonatomic) UIImageView *icon;
+@property (strong, nonatomic) UIButton *clearBtn;
+@end
+
+@implementation SigSearchBar
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.clipsToBounds = YES;
+
+        self.icon = [[UIImageView alloc] init];
+        UIImageSymbolConfiguration *icfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
+        self.icon.image = [UIImage systemImageNamed:@"magnifyingglass" withConfiguration:icfg];
+        self.icon.contentMode = UIViewContentModeCenter;
+        [self addSubview:self.icon];
+
+        self.field = [[UITextField alloc] init];
+        self.field.delegate = self;
+        self.field.borderStyle = UITextBorderStyleNone;
+        self.field.backgroundColor = UIColor.clearColor;
+        self.field.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+        self.field.textColor = UIColor.labelColor;
+        self.field.tintColor = UIColor.systemBlueColor;
+        self.field.clearButtonMode = UITextFieldViewModeNever;
+        self.field.autocorrectionType = UITextAutocorrectionTypeNo;
+        self.field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        self.field.returnKeyType = UIReturnKeySearch;
+        self.field.enablesReturnKeyAutomatically = YES;
+        [self refreshPlaceholder];
+        [self.field addTarget:self action:@selector(textChanged) forControlEvents:UIControlEventEditingChanged];
+        [self addSubview:self.field];
+
+        self.clearBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIImageSymbolConfiguration *ccfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
+        [self.clearBtn setImage:[UIImage systemImageNamed:@"xmark.circle.fill" withConfiguration:ccfg] forState:UIControlStateNormal];
+        self.clearBtn.tintColor = UIColor.tertiaryLabelColor;
+        self.clearBtn.hidden = YES;
+        [self.clearBtn addTarget:self action:@selector(clearTapped) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:self.clearBtn];
+
+        [self refreshAppearance];
+    }
+    return self;
+}
+
+- (void)refreshPlaceholder {
+    NSString *ph = T(@"Rechercher une app");
+    self.field.attributedPlaceholder = [[NSAttributedString alloc] initWithString:ph attributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:15.5 weight:UIFontWeightMedium],
+        NSForegroundColorAttributeName: UIColor.secondaryLabelColor
+    }];
+}
+
+- (void)refreshAppearance {
+    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    self.backgroundColor = sig_field_color();
+    BOOL editing = self.field.isFirstResponder;
+    self.icon.tintColor = editing ? UIColor.systemBlueColor : UIColor.secondaryLabelColor;
+    self.layer.borderWidth = editing ? 1.2 : 0.6;
+    self.layer.borderColor = editing ? [UIColor.systemBlueColor colorWithAlphaComponent:0.75].CGColor
+                                     : (dark ? [UIColor colorWithWhite:1 alpha:0.12] : [UIColor colorWithWhite:0 alpha:0.06]).CGColor;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    self.layer.cornerRadius = h / 2.0;
+    self.icon.frame = CGRectMake(16, 0, 22, h);
+    self.field.frame = CGRectMake(44, 0, w - 44 - 44, h);
+    self.clearBtn.frame = CGRectMake(w - 42, (h - 28) / 2.0, 28, 28);
+}
+
+- (void)textChanged {
+    self.clearBtn.hidden = self.field.text.length == 0;
+    if (self.onChange) self.onChange(self.field.text ?: @"");
+}
+
+- (void)clearTapped {
+    self.field.text = @"";
+    self.clearBtn.hidden = YES;
+    if (self.onChange) self.onChange(@"");
+    [self.field becomeFirstResponder];
+}
+
+- (void)textFieldDidBeginEditing:(UITextField *)tf { [self refreshAppearance]; }
+- (void)textFieldDidEndEditing:(UITextField *)tf { [self refreshAppearance]; }
+- (BOOL)textFieldShouldReturn:(UITextField *)tf { [tf resignFirstResponder]; return YES; }
+- (void)traitCollectionDidChange:(UITraitCollection *)prev {
+    [super traitCollectionDidChange:prev];
+    [self refreshAppearance];
+    [self refreshPlaceholder];
+}
+
+@end
+
+static void sig_style_cell(UITableViewCell *c) {
+    c.backgroundColor = sig_card_color();
+    c.contentView.backgroundColor = UIColor.clearColor;
+    c.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    c.detailTextLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+    c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+}
+
+@interface SigAppCell : UITableViewCell
+@property (strong, nonatomic) UIView *card;
+@property (strong, nonatomic) UIImageView *icon;
+@property (strong, nonatomic) UILabel *nameLabel;
+@property (strong, nonatomic) UILabel *subLabel;
+@property (strong, nonatomic) UILabel *pill;
+@end
+@implementation SigAppCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (self) {
+        self.backgroundColor = UIColor.clearColor;
+        self.contentView.backgroundColor = UIColor.clearColor;
+        self.selectionStyle = UITableViewCellSelectionStyleDefault;
+        UIView *sel = [[UIView alloc] init];
+        sel.backgroundColor = UIColor.clearColor;
+        self.selectedBackgroundView = sel;
+        _card = [[UIView alloc] init];
+        _card.backgroundColor = sig_page_card_color();
+        _card.layer.cornerRadius = 19;
+        _card.layer.cornerCurve = kCACornerCurveContinuous;
+        _card.layer.shadowColor = UIColor.blackColor.CGColor;
+        _card.layer.shadowOpacity = 0.05;
+        _card.layer.shadowRadius = 4;
+        _card.layer.shadowOffset = CGSizeMake(0, 1);
+        [self.contentView addSubview:_card];
+        _icon = [[UIImageView alloc] init];
+        _icon.contentMode = UIViewContentModeScaleAspectFit;
+        _icon.layer.cornerRadius = 12;
+        _icon.layer.cornerCurve = kCACornerCurveContinuous;
+        _icon.clipsToBounds = YES;
+        [_card addSubview:_icon];
+        _nameLabel = [[UILabel alloc] init];
+        _nameLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold];
+        _nameLabel.textColor = UIColor.labelColor;
+        _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_card addSubview:_nameLabel];
+        _subLabel = [[UILabel alloc] init];
+        _subLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+        _subLabel.textColor = UIColor.secondaryLabelColor;
+        _subLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_card addSubview:_subLabel];
+        _pill = [[UILabel alloc] init];
+        _pill.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+        _pill.textAlignment = NSTextAlignmentCenter;
+        _pill.textColor = sig_pill_text_color();
+        _pill.backgroundColor = sig_pill_bg_color();
+        _pill.layer.cornerRadius = 13;
+        _pill.layer.cornerCurve = kCACornerCurveContinuous;
+        _pill.clipsToBounds = YES;
+        [_card addSubview:_pill];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.contentView.bounds;
+    self.card.frame = CGRectMake(20, 5, b.size.width - 40, b.size.height - 9);
+    CGFloat ch = self.card.bounds.size.height;
+    self.icon.frame = CGRectMake(12, (ch - 48) / 2.0, 48, 48);
+    CGFloat pillW = 0;
+    if (!self.pill.hidden && self.pill.text.length) {
+        CGSize ps = [self.pill.text sizeWithAttributes:@{NSFontAttributeName: self.pill.font}];
+        pillW = ceil(ps.width) + 20;
+        if (pillW < 36) pillW = 36;
+        self.pill.frame = CGRectMake(self.card.bounds.size.width - 12 - pillW, (ch - 26) / 2.0, pillW, 26);
+    }
+    CGFloat tx = 72;
+    CGFloat tw = self.card.bounds.size.width - tx - (pillW > 0 ? pillW + 20 : 12);
+    self.nameLabel.frame = CGRectMake(tx, 11, tw, 20);
+    self.subLabel.frame = CGRectMake(tx, 32, tw, 15);
+}
+@end
+
+static UIBarButtonItem *sig_bar_icon(NSString *symbol, id target, SEL action) {
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
+    UIImage *img = [UIImage systemImageNamed:symbol withConfiguration:cfg];
+    if ([NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){26, 0, 0}]) {
+        // iOS 26+: native bar button so Liquid Glass renders it itself (no double background).
+        UIBarButtonItem *it = [[UIBarButtonItem alloc] initWithImage:img style:UIBarButtonItemStylePlain target:target action:action];
+        it.tintColor = UIColor.labelColor;
+        return it;
+    }
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setImage:img forState:UIControlStateNormal];
+    b.tintColor = UIColor.labelColor;
+    b.backgroundColor = sig_field_color();
+    b.layer.cornerRadius = 18;
+    b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.layer.borderWidth = 0.8;
+    b.layer.borderColor = sig_stroke_color().CGColor;
+    b.frame = CGRectMake(0, 0, 36, 36);
+    [b addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
+    return [[UIBarButtonItem alloc] initWithCustomView:b];
+}
+
+static void sig_kc_del(NSString *acct);
+
+static NSString *sig_kc_get(NSString *acct) {
+    NSDictionary *q = @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
+                        (__bridge id)kSecAttrService:@"io.sigilo.app.cert",
+                        (__bridge id)kSecAttrAccount:acct,
+                        (__bridge id)kSecReturnData:@YES,
+                        (__bridge id)kSecMatchLimit:(__bridge id)kSecMatchLimitOne};
+    CFTypeRef res = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &res) == errSecSuccess && res) {
+        NSData *d = (__bridge_transfer NSData *)res;
+        return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+    }
+    return nil;
+}
+
+static void sig_kc_set(NSString *acct, NSString *val) {
+    sig_kc_del(acct);
+    NSDictionary *q = @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
+                        (__bridge id)kSecAttrService:@"io.sigilo.app.cert",
+                        (__bridge id)kSecAttrAccount:acct,
+                        (__bridge id)kSecValueData:[val dataUsingEncoding:NSUTF8StringEncoding],
+                        (__bridge id)kSecAttrAccessible:(__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly};
+    SecItemAdd((__bridge CFDictionaryRef)q, NULL);
+}
+
+static void sig_kc_del(NSString *acct) {
+    NSDictionary *q = @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
+                        (__bridge id)kSecAttrService:@"io.sigilo.app.cert",
+                        (__bridge id)kSecAttrAccount:acct};
+    SecItemDelete((__bridge CFDictionaryRef)q);
+}
+
+static NSString *sig_certs_json(void) {
+    return [sig_docs(@"Certs") stringByAppendingPathComponent:@"certs.json"];
+}
+
+static NSMutableArray *sig_certs_load(void) {
+    NSData *d = [NSData dataWithContentsOfFile:sig_certs_json()];
+    NSArray *a = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+    return [a isKindOfClass:NSArray.class] ? [a mutableCopy] : [NSMutableArray array];
+}
+
+static void sig_certs_save(NSArray *a) {
+    NSData *d = [NSJSONSerialization dataWithJSONObject:a options:NSJSONWritingPrettyPrinted error:nil];
+    [d writeToFile:sig_certs_json() atomically:YES];
+}
+
+static NSString *sig_cert_path(NSDictionary *c, NSString *key) {
+    return [sig_docs(@"Certs") stringByAppendingPathComponent:c[key] ?: @""];
+}
+
+// Readable summary of a .mobileprovision: name, expiry, appid, number of allowed devices.
+static NSString *sig_profile_summary(NSString *provPath) {
+    NSData *d = [NSData dataWithContentsOfFile:provPath];
+    if (!d) return @"profil absent";
+    const char *b = d.bytes; NSUInteger n = d.length;
+    const char *s = memmem(b, n, "<?xml", 5);
+    const char *e = s ? memmem(s, (size_t)(b + n - s), "</plist>", 8) : NULL;
+    if (!s || !e) return @"profil illisible";
+    NSData *pd = [NSData dataWithBytes:s length:(NSUInteger)(e + 8 - s)];
+    NSDictionary *pl = [NSPropertyListSerialization propertyListWithData:pd options:0 format:nil error:nil];
+    if (![pl isKindOfClass:NSDictionary.class]) return @"profil illisible";
+    NSDate *exp = pl[@"ExpirationDate"];
+    NSArray *devs = pl[@"ProvisionedDevices"];
+    NSDictionary *ent = pl[@"Entitlements"];
+    NSString *appid = [ent isKindOfClass:NSDictionary.class] ? ent[@"application-identifier"] : nil;
+    BOOL expired = exp && [exp timeIntervalSinceNow] < 0;
+    return [NSString stringWithFormat:@"name=%@ team=%@ exp=%@%@ dev=%lu appid=%@",
+            pl[@"Name"] ?: @"?", pl[@"TeamName"] ?: @"?",
+            exp ? [NSString stringWithFormat:@"%.0f", exp.timeIntervalSince1970] : @"?",
+            expired ? @" (EXPIRE)" : @"", (unsigned long)devs.count, appid ?: @"?"];
+}
+
+// Profile application-identifier (e.g. SYK8U83G4Y.org.kale2205.dusk5561) or nil.
+static NSString *sig_profile_appid(NSString *provPath) {
+    NSData *d = [NSData dataWithContentsOfFile:provPath];
+    if (!d) return nil;
+    const char *b = d.bytes; NSUInteger n = d.length;
+    const char *s = memmem(b, n, "<?xml", 5);
+    const char *e = s ? memmem(s, (size_t)(b + n - s), "</plist>", 8) : NULL;
+    if (!s || !e) return nil;
+    NSData *pd = [NSData dataWithBytes:s length:(NSUInteger)(e + 8 - s)];
+    NSDictionary *pl = [NSPropertyListSerialization propertyListWithData:pd options:0 format:nil error:nil];
+    NSDictionary *ent = [pl isKindOfClass:NSDictionary.class] ? pl[@"Entitlements"] : nil;
+    NSString *appid = [ent isKindOfClass:NSDictionary.class] ? ent[@"application-identifier"] : nil;
+    return [appid isKindOfClass:NSString.class] ? appid : nil;
+}
+
+
+static void sig_notify_files(void) {
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"SigFilesChanged" object:nil];
+}
+
+// Returns the path of the .app inside Payload of an extracted folder.
+static NSString *sig_find_app(NSString *work) {
+    NSString *payload = [work stringByAppendingPathComponent:@"Payload"];
+    NSArray *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:payload error:nil];
+    for (NSString *it in items) if ([it.pathExtension isEqualToString:@"app"])
+        return [payload stringByAppendingPathComponent:it];
+    return nil;
+}
+
+static void sig_chmod(NSString *path, mode_t m) { chmod(path.UTF8String, m); }
+
+static NSDate *sig_parse_date(const char *s) {
+    if (!s || !*s) return nil;
+    NSString *str = [NSString stringWithUTF8String:s];
+    if (!str.length) return nil;
+    // Reused formatters (created once): sig_parse_date is only called on sig_parse_queue.
+    static NSISO8601DateFormatter *f; static NSDateFormatter *df; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        f = [[NSISO8601DateFormatter alloc] init];
+        df = [[NSDateFormatter alloc] init];
+        df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        df.dateFormat = @"yyyy-MM-dd";
+    });
+    f.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
+    NSDate *d = [f dateFromString:str];
+    if (!d) { f.formatOptions = NSISO8601DateFormatWithInternetDateTime; d = [f dateFromString:str]; }
+    if (!d) d = [df dateFromString:str];
+    if (!d) {
+        double t = str.doubleValue;
+        if (t > 1e12) t /= 1000.0;
+        if (t > 1e9) d = [NSDate dateWithTimeIntervalSince1970:t];
+    }
+    return d;
+}
+
+#pragma mark - Icon loader
+
+@interface SigIconLoader : NSObject
++ (UIImage *)cached:(NSString *)url;
++ (void)load:(NSString *)url completion:(void (^)(UIImage *))cb;
+@end
+@implementation SigIconLoader
++ (NSCache<NSString *, UIImage *> *)cache {
+    static NSCache *c; static dispatch_once_t once;
+    dispatch_once(&once, ^{ c = [[NSCache alloc] init]; c.countLimit = 300; });
+    return c;
+}
++ (UIImage *)cached:(NSString *)url { return url.length ? [[self cache] objectForKey:url] : nil; }
+// Renders an icon at a fixed size (rounded square iOS 27 style) for uniform rows.
++ (UIImage *)tile:(UIImage *)img size:(CGFloat)sz symbol:(NSString *)symbol {
+    static NSCache<NSString *, UIImage *> *tiles; static dispatch_once_t onceT;
+    dispatch_once(&onceT, ^{ tiles = [[NSCache alloc] init]; tiles.countLimit = 32; });
+    NSString *key = (!img && symbol.length) ? [NSString stringWithFormat:@"%.0f|%@", sz, symbol] : nil;
+    if (key) { UIImage *hit = [tiles objectForKey:key]; if (hit) return hit; }
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(sz, sz) format:fmt];
+    UIImage *out = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGRect rect = CGRectMake(0, 0, sz, sz);
+        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:sz * 0.225];
+        [path addClip];
+        [[UIColor secondarySystemFillColor] setFill];
+        UIRectFill(rect);
+        if (!img) {
+            // Subtle gradient sheen on tiles without an icon (placeholder).
+            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+            BOOL dark = UITraitCollection.currentTraitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+            CGFloat cols[8] = {0.22, 0.45, 1.0, dark ? 0.30 : 0.18, 0.62, 0.30, 1.0, dark ? 0.24 : 0.14};
+            CGGradientRef grad = CGGradientCreateWithColorComponents(cs, cols, NULL, 2);
+            CGContextDrawLinearGradient(ctx.CGContext, grad, CGPointMake(0, 0), CGPointMake(sz, sz), 0);
+            CGGradientRelease(grad); CGColorSpaceRelease(cs);
+        }
+        if (img) {
+            CGFloat iw = img.size.width, ih = img.size.height;
+            if (iw > 0 && ih > 0) {
+                CGFloat sc = MAX(sz / iw, sz / ih);
+                CGFloat dw = iw * sc, dh = ih * sc;
+                [img drawInRect:CGRectMake((sz - dw) / 2.0, (sz - dh) / 2.0, dw, dh)];
+            }
+        } else if (symbol.length) {
+            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:sz * 0.46 weight:UIImageSymbolWeightMedium];
+            UIImage *sym = [[UIImage systemImageNamed:symbol withConfiguration:cfg] imageWithTintColor:UIColor.secondaryLabelColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+            CGFloat tw = sym.size.width, th = sym.size.height;
+            [sym drawInRect:CGRectMake((sz - tw) / 2.0, (sz - th) / 2.0, tw, th)];
+        }
+    }];
+    if (key) [tiles setObject:out forKey:key];
+    return out;
+}
+// Disk icon cache (Application Support/sigilo-icons, persistent): icons already there on next launch.
++ (void)load:(NSString *)url completion:(void (^)(UIImage *))cb {
+    if (!url.length) { cb(nil); return; }
+    UIImage *hit = [self cached:url];
+    if (hit) { cb(hit); return; }
+    NSURL *u = [NSURL URLWithString:url];
+    if (!u) { cb(nil); return; }
+    NSString *path = cache_file(sig_persistent_cache_dir(@"sigilo-icons"), url);
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        UIImage *mem = [[self cache] objectForKey:url];
+        if (mem) { dispatch_async(dispatch_get_main_queue(), ^{ cb(mem); }); return; }
+        NSData *disk = [NSData dataWithContentsOfFile:path];
+        UIImage *img = disk.length ? [UIImage imageWithData:disk] : nil;
+        if (img) {
+            [[self cache] setObject:img forKey:url];
+            dispatch_async(dispatch_get_main_queue(), ^{ cb(img); });
+            return;
+        }
+        [[NSURLSession.sharedSession dataTaskWithURL:u completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            UIImage *im = d.length ? [UIImage imageWithData:d] : nil;
+            if (im) {
+                [[self cache] setObject:im forKey:url];
+                [d writeToFile:path atomically:YES];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ cb(im); });
+        }] resume];
+    });
+}
+@end
+
+@interface SigApp : NSObject
+@property (nonatomic, copy) NSString *name, *bundleId, *version, *developer, *iconURL, *downloadURL, *sourceName;
+@property (nonatomic, strong) NSDate *date;
+@end
+@implementation SigApp
+@end
+
+// One row of the Sources list: a single app or several variants
+// (same source, same bundle id, same version) grouped under one card.
+@interface SigRow : NSObject
+@property (nonatomic, strong) NSMutableArray<SigApp *> *apps;
+@property (nonatomic) BOOL installed;
+@property (nonatomic, readonly) SigApp *first;
+@end
+@implementation SigRow
+- (SigApp *)first { return self.apps.firstObject; }
+@end
+
+// Shared queue for the k2 parser (global state, not thread-safe).
+static dispatch_queue_t sig_parse_queue(void) {
+    static dispatch_queue_t q; static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("io.sigilo.app.parse", DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
+
+// Shared catalog Sources -> Updates (updated on the main thread only).
+static NSMutableArray<SigApp *> *g_sig_catalog = nil;
+static NSString *const kSigCatalogChanged = @"sigilo_catalog_changed";
+static NSMutableArray<SigApp *> *sig_catalog_shared(void) {
+    if (!g_sig_catalog) g_sig_catalog = [NSMutableArray array];
+    return g_sig_catalog;
+}
+// In-memory cache of already parsed sources: shared between Sources and Updates.
+static NSMutableDictionary<NSString *, NSArray<SigApp *> *> *g_sig_parse_cache = nil;
+static uint64_t sig_data_hash(NSData *d) {
+    const unsigned char *p = d.bytes;
+    NSUInteger n = d.length;
+    uint64_t h = 1469598103934665603ULL;
+    for (NSUInteger i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ULL; }
+    return h ? h : 1;
+}
+static NSString *sig_parse_cache_key(NSData *body, NSString *sourceName) {
+    if (!body.length) return nil;
+    return [NSString stringWithFormat:@"%@|%lu|%llx", sourceName ?: @"", (unsigned long)body.length, (unsigned long long)sig_data_hash(body)];
+}
+static NSArray<SigApp *> *sig_parse_cache_hit(NSData *body, NSString *sourceName) {
+    NSString *key = sig_parse_cache_key(body, sourceName);
+    if (!key) return nil;
+    @synchronized([SigApp class]) {
+        return g_sig_parse_cache ? g_sig_parse_cache[key] : nil;
+    }
+}
+static NSArray<SigApp *> *sig_parse_apps(NSData *body, NSString *sourceName) {
+    if (!body.length) return @[];
+    NSString *key = sig_parse_cache_key(body, sourceName);
+    NSArray *hit = sig_parse_cache_hit(body, sourceName);
+    if (hit) return hit;
+    char *dec = k2_decode_any(body.bytes, body.length);
+    if (!dec) return @[];
+    int c = k2_repo_parse(dec, strlen(dec));
+    NSMutableArray<SigApp *> *list = [NSMutableArray arrayWithCapacity:(NSUInteger)c];
+    for (int i = 0; i < c; i++) {
+        SigApp *a = [[SigApp alloc] init];
+        const char *v;
+        v = k2_app_get(i, "bundleIdentifier"); a.bundleId = v ? [NSString stringWithUTF8String:v] : @"";
+        v = k2_app_get(i, "name");
+        NSString *nm = v ? [[NSString stringWithUTF8String:v] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+        if (!nm.length) nm = a.bundleId.length ? a.bundleId : @"?";
+        a.name = nm;
+        v = k2_app_get(i, "version"); a.version = v ? [NSString stringWithUTF8String:v] : @"";
+        v = k2_app_get(i, "developerName"); if (!v) v = k2_app_get(i, "developer");
+        a.developer = v ? [NSString stringWithUTF8String:v] : @"";
+        v = k2_app_get(i, "iconURL"); a.iconURL = v ? [NSString stringWithUTF8String:v] : @"";
+        v = k2_app_get(i, "downloadURL"); a.downloadURL = v ? [NSString stringWithUTF8String:v] : @"";
+        v = k2_app_get(i, "versionDate"); a.date = sig_parse_date(v);
+        a.sourceName = sourceName;
+        [list addObject:a];
+    }
+    k2_free(dec);
+    k2_repo_clear();
+    NSArray *out = [list copy];
+    if (key) {
+        @synchronized([SigApp class]) {
+            if (!g_sig_parse_cache) g_sig_parse_cache = [NSMutableDictionary dictionary];
+            if (g_sig_parse_cache.count >= 12) [g_sig_parse_cache removeAllObjects];
+            g_sig_parse_cache[key] = out;
+        }
+    }
+    return out;
+}
+
+// Compares two versions like 1.2.3 (numeric segments then alphanumeric).
+static NSComparisonResult sig_ver_cmp(NSString *a, NSString *b) {
+    if (!a.length) a = @"0";
+    if (!b.length) b = @"0";
+    // Ignore the "v" prefix (e.g. v2.2.6): otherwise "v" > "3" in text comparison.
+    if (a.length > 1 && ([a hasPrefix:@"v"] || [a hasPrefix:@"V"]) && [a characterAtIndex:1] >= '0' && [a characterAtIndex:1] <= '9') a = [a substringFromIndex:1];
+    if (b.length > 1 && ([b hasPrefix:@"v"] || [b hasPrefix:@"V"]) && [b characterAtIndex:1] >= '0' && [b characterAtIndex:1] <= '9') b = [b substringFromIndex:1];
+    NSCharacterSet *sep = [[NSCharacterSet alphanumericCharacterSet] invertedSet];
+    NSMutableArray<NSString *> *pa = [NSMutableArray array], *pb = [NSMutableArray array];
+    for (NSString *s in [a componentsSeparatedByCharactersInSet:sep]) if (s.length) [pa addObject:s];
+    for (NSString *s in [b componentsSeparatedByCharactersInSet:sep]) if (s.length) [pb addObject:s];
+    NSUInteger n = MAX(pa.count, pb.count);
+    for (NSUInteger i = 0; i < n; i++) {
+        NSString *x = i < pa.count ? pa[i] : @"0";
+        NSString *y = i < pb.count ? pb[i] : @"0";
+        if (x.length > 1 && ([x hasPrefix:@"v"] || [x hasPrefix:@"V"]) && [x characterAtIndex:1] >= '0' && [x characterAtIndex:1] <= '9') x = [x substringFromIndex:1];
+        if (y.length > 1 && ([y hasPrefix:@"v"] || [y hasPrefix:@"V"]) && [y characterAtIndex:1] >= '0' && [y characterAtIndex:1] <= '9') y = [y substringFromIndex:1];
+        BOOL xn = [x rangeOfCharacterFromSet:[[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location == NSNotFound;
+        BOOL yn = [y rangeOfCharacterFromSet:[[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location == NSNotFound;
+        if (xn && yn) {
+            unsigned long long xi = strtoull(x.UTF8String, NULL, 10), yi = strtoull(y.UTF8String, NULL, 10);
+            if (xi < yi) return NSOrderedAscending;
+            if (xi > yi) return NSOrderedDescending;
+        } else {
+            NSComparisonResult r = [x caseInsensitiveCompare:y];
+            if (r != NSOrderedSame) return r;
+        }
+    }
+    return NSOrderedSame;
+}
+
+// Normalizes an app name: lowercase, without accents/punctuation, Twitter = X.
+static NSString *sig_norm_name(NSString *s) {
+    if (!s.length) return @"";
+    NSString *f = [s stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]].lowercaseString;
+    NSMutableString *o = [NSMutableString string];
+    NSCharacterSet *alnum = [NSCharacterSet alphanumericCharacterSet];
+    for (NSUInteger i = 0; i < f.length; i++) {
+        unichar c = [f characterAtIndex:i];
+        if ([alnum characterIsMember:c]) [o appendFormat:@"%C", c];
+    }
+    if ([o isEqualToString:@"twitter"]) return @"x";
+    return o;
+}
+
+static NSString *sig_bundle_alias(NSString *bid) {
+    if ([bid isEqualToString:@"com.twitter.twitter"]) return @"com.atebits.tweetie2";
+    return nil;
+}
+
+// A token is a pure version if it is digits + separators (e.g. 359.0, 1.8, 10).
+static BOOL sig_tok_version(NSString *t) {
+    if (!t.length) return NO;
+    BOOL digit = NO;
+    for (NSUInteger i = 0; i < t.length; i++) {
+        unichar c = [t characterAtIndex:i];
+        if (c >= '0' && c <= '9') digit = YES;
+        else if (c != '.' && c != '_' && c != '-' && c != '+') return NO;
+    }
+    return digit;
+}
+static BOOL sig_has_digit(NSString *s) {
+    return [s rangeOfCharacterFromSet:[NSCharacterSet decimalDigitCharacterSet]].location != NSNotFound;
+}
+// Strips punctuation at the edges of a token ("(astral", "0.36.0)").
+static NSString *sig_trim_tok(NSString *t) {
+    NSCharacterSet *keep = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-"];
+    NSUInteger a = 0, b = t.length;
+    while (a < b && ![keep characterIsMember:[t characterAtIndex:a]]) a++;
+    while (b > a && ![keep characterIsMember:[t characterAtIndex:b - 1]]) b--;
+    return a < b ? [t substringWithRange:NSMakeRange(a, b - a)] : @"";
+}
+// Splits a source name: "Discord 359.0 Raincord 10.0 Moe"
+// -> base "discord", core 359.0, variant "raincord", variant version 10.0.
+// Prevents comparing versions of different mods against each other.
+static void sig_src_parts(NSString *name, NSString **baseOut, NSString **varKeyOut, NSString **varVerOut, NSString **coreVerOut) {
+    NSString *base = @"", *varKey = @"", *varVer = @"", *coreVer = @"";
+    NSMutableArray<NSString *> *toks = [NSMutableArray array];
+    NSCharacterSet *seps = [NSCharacterSet characterSetWithCharactersInString:@" \t\n\r_-+()[]{},;:@#"];
+    for (NSString *raw in [name componentsSeparatedByCharactersInSet:seps]) {
+        NSString *t = sig_trim_tok(raw);
+        if (!t.length) continue;
+        // "Astral.0.36.0" or "discord.astral": split dots in mixed tokens,
+        // keep pure versions (0.36.0) intact.
+        if ([t rangeOfString:@"."].location != NSNotFound && !sig_tok_version(t)) {
+            for (NSString *sub in [t componentsSeparatedByString:@"."]) {
+                NSString *st = sig_trim_tok(sub);
+                if (st.length) [toks addObject:st];
+            }
+        } else {
+            [toks addObject:t];
+        }
+    }
+    NSSet<NSString *> *noise = [NSSet setWithArray:@[@"the", @"from", @"by", @"app", @"hub", @"ios", @"twitter", @"themed", @"build", @"mod", @"modded", @"tweak", @"for", @"of", @"with", @"and", @"latest", @"patched"]];
+    BOOL anyDigit = NO;
+    for (NSString *t in toks) if (sig_has_digit(t)) { anyDigit = YES; break; }
+    if (!anyDigit) {
+        // Without any number: "Discord Astral" -> base discord + variant astral
+        // (previously everything went into the "discordastral" base and Astral no longer matched).
+        NSMutableString *vk = [NSMutableString string];
+        if (toks.count) base = sig_norm_name(toks[0]);
+        for (NSUInteger j = 1; j < toks.count; j++) {
+            NSString *t = toks[j];
+            if ([noise containsObject:t.lowercaseString]) continue;
+            NSString *n = sig_norm_name(t);
+            if (!n.length || [noise containsObject:n]) continue;
+            [vk appendString:n];
+        }
+        varKey = vk;
+        if (baseOut) *baseOut = base;
+        if (varKeyOut) *varKeyOut = varKey;
+        if (varVerOut) *varVerOut = varVer;
+        if (coreVerOut) *coreVerOut = coreVer;
+        return;
+    }
+    NSUInteger i = 0;
+    NSMutableArray<NSString *> *bt = [NSMutableArray array];
+    while (i < toks.count && !sig_has_digit(toks[i])) { [bt addObject:toks[i]]; i++; }
+    if (!bt.count && i < toks.count) { [bt addObject:toks[i]]; i++; }
+    if (bt.count) base = sig_norm_name([bt componentsJoinedByString:@" "]);
+    if (i < toks.count && sig_tok_version(toks[i])) { coreVer = toks[i]; i++; }
+    NSMutableString *vk = [NSMutableString string];
+    for (; i < toks.count; i++) {
+        NSString *t = toks[i];
+        if (sig_tok_version(t)) { varVer = t; continue; }
+        if ([noise containsObject:t.lowercaseString]) continue;
+        NSString *n = sig_norm_name(t);
+        if (!n.length || [noise containsObject:n]) continue;
+        [vk appendString:n];
+    }
+    varKey = vk;
+    if (baseOut) *baseOut = base;
+    if (varKeyOut) *varKeyOut = varKey;
+    if (varVerOut) *varVerOut = varVer;
+    if (coreVerOut) *coreVerOut = coreVer;
+}
+static NSString *sig_variant_label(SigApp *a) {
+    NSString *base = nil, *vk = nil, *vv = nil, *cv = nil;
+    sig_src_parts(a.name, &base, &vk, &vv, &cv);
+    if (!vk.length) return @"Core";
+    return vv.length ? [NSString stringWithFormat:@"%@ %@", vk, vv] : vk;
+}
+static NSString *sig_cand_ver(SigApp *a) {
+    NSString *base = nil, *vk = nil, *vv = nil, *cv = nil;
+    sig_src_parts(a.name, &base, &vk, &vv, &cv);
+    if (vk.length && vv.length) return vv;
+    return a.version ?: @"";
+}
+static BOOL sig_variant_match(NSString *instBase, NSString *instVar, NSString *candBase, NSString *candVar) {
+    // Variant key: the mod marker if present, otherwise the base itself
+    // when it differs from the candidate's base (app named "Enmity" or
+    // "Raincord" vs "Discord"). Two different bases without a marker
+    // (Enmity vs Discord core) are therefore NEVER compared by number.
+    NSString *ik = instVar.length ? instVar : ((instBase.length && candBase.length && ![instBase isEqualToString:candBase]) ? instBase : @"");
+    NSString *ck = candVar.length ? candVar : ((instBase.length && candBase.length && ![instBase isEqualToString:candBase]) ? candBase : @"");
+    return [ik isEqualToString:ck];
+}
+
+// Apps installed on the iPhone. iOS 26 blocks LSApplicationWorkspace (0 proxy): we try
+// MobileInstallationLookup then MCM enumeration (class 2) as fallback.
+static id sig_px_call(id obj, NSString *selName) {
+    if (!obj) return nil;
+    SEL sel = NSSelectorFromString(selName);
+    if (!sel || ![obj respondsToSelector:sel]) return nil;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    return [obj performSelector:sel];
+#pragma clang diagnostic pop
+}
+static NSString *sig_px_str(id obj, NSArray<NSString *> *sels) {
+    if (!obj) return nil;
+    for (NSString *s in sels) {
+        id v = nil;
+        @try { v = sig_px_call(obj, s); } @catch (NSException *e) { v = nil; }
+        if (![v isKindOfClass:NSString.class] || ![(NSString *)v length]) {
+            @try { v = [obj valueForKey:s]; } @catch (NSException *e) { v = nil; }
+        }
+        if ([v isKindOfClass:NSString.class] && [(NSString *)v length]) return [(NSString *)v copy];
+    }
+    return nil;
+}
+static void sig_add_app(NSMutableDictionary<NSString *, NSDictionary *> *byBid, NSString *bid, NSString *name, NSString *ver) {
+    if (!bid.length || [bid hasPrefix:@"com.apple."] || [bid isEqualToString:@"io.sigilo.app"]) return;
+    if (!name.length) name = bid;
+    NSDictionary *old = byBid[bid];
+    if (old && [old[@"version"] length] >= [ver length]) return;
+    byBid[bid] = @{@"name": name, @"bundleId": bid, @"version": ver ?: @""};
+}
+static NSUInteger sig_workspace_apps(NSMutableDictionary<NSString *, NSDictionary *> *byBid) {
+    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+    id ws = sig_px_call((id)wsClass, @"defaultWorkspace");
+    NSArray *proxies = sig_px_call(ws, @"allInstalledApplications");
+    if (![proxies isKindOfClass:NSArray.class] || !proxies.count) {
+        id alt = sig_px_call(ws, @"allApplications");
+        if ([alt isKindOfClass:NSArray.class]) proxies = alt;
+    }
+    if (![proxies isKindOfClass:NSArray.class]) return 0;
+    for (id p in proxies) {
+        @try {
+            NSString *bid = sig_px_str(p, @[@"bundleIdentifier"]);
+            if (!bid.length) continue;
+            NSString *type = sig_px_str(p, @[@"applicationType"]);
+            if ([type isEqualToString:@"System"]) continue;
+            NSString *name = sig_px_str(p, @[@"localizedName", @"itemName"]);
+            NSString *ver = sig_px_str(p, @[@"shortVersionString", @"bundleShortVersionString"]);
+            sig_add_app(byBid, bid, name, ver);
+        } @catch (NSException *e) { continue; }
+    }
+    return proxies.count;
+}
+static NSUInteger sig_mobileinstallation_apps(NSMutableDictionary<NSString *, NSDictionary *> *byBid) {
+    void *h = dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation", RTLD_LAZY | RTLD_LOCAL);
+    void *fn = dlsym(h ?: RTLD_DEFAULT, "MobileInstallationLookup");
+    if (!fn) return 0;
+    NSUInteger seen = 0;
+    for (NSDictionary *opts in @[@{@"ApplicationType": @"User"}, @{@"ApplicationType": @"Any"}]) {
+        NSDictionary *apps = ((NSDictionary *(*)(NSDictionary *, void *))fn)(opts, NULL);
+        if (![apps isKindOfClass:NSDictionary.class]) continue;
+        seen = apps.count;
+        for (NSString *bid in apps) {
+            NSDictionary *info = apps[bid];
+            if (![info isKindOfClass:NSDictionary.class]) continue;
+            NSString *type = info[@"ApplicationType"];
+            if ([type isKindOfClass:NSString.class] && [type isEqualToString:@"System"]) continue;
+            NSString *name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
+            NSString *ver = info[@"CFBundleShortVersionString"];
+            if (![name isKindOfClass:NSString.class]) name = nil;
+            if (![ver isKindOfClass:NSString.class]) ver = nil;
+            sig_add_app(byBid, bid, name, ver);
+        }
+        if (seen) break;
+    }
+    return seen;
+}
+static NSUInteger sig_mcm_apps(NSMutableDictionary<NSString *, NSDictionary *> *byBid) {
+    void *h = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL);
+    void *d = h ?: RTLD_DEFAULT;
+    void *(*qCreate)(void) = dlsym(d, "container_query_create");
+    void (*qSetClass)(void *, uint64_t) = dlsym(d, "container_query_set_class");
+    void (*qSetFlags)(void *, uint64_t) = dlsym(d, "container_query_operation_set_flags");
+    void (*qSetPart)(void *, uint64_t) = dlsym(d, "container_query_operation_set_part");
+    bool (*qIterate)(void *, bool (^)(void *)) = dlsym(d, "container_query_iterate_results_sync");
+    void (*qFree)(void *) = dlsym(d, "container_query_free");
+    const char *(*oGetId)(void *) = dlsym(d, "container_object_get_identifier");
+    if (!qCreate || !qSetClass || !qSetFlags || !qIterate || !qFree || !oGetId) return 0;
+    void *q = qCreate();
+    if (!q) return 0;
+    qSetClass(q, 2);
+    qSetFlags(q, 0x100000000ULL);
+    if (qSetPart) qSetPart(q, 0);
+    __block NSUInteger seen = 0;
+    qIterate(q, ^bool(void *obj) {
+        const char *raw = obj ? oGetId(obj) : NULL;
+        if (raw) { NSString *bid = [NSString stringWithUTF8String:raw]; sig_add_app(byBid, bid, nil, @""); seen++; }
+        return seen < 4000;
+    });
+    qFree(q);
+    return seen;
+}
+static NSArray<NSDictionary *> *g_installed_cache = nil;
+static NSString *g_installed_diag = nil;
+static NSTimeInterval g_installed_time = 0;
+static NSString *const kSigInstalledCacheKey = @"sigilo_installed_cache_v1";
+static NSString *const kSigInstalledTimeKey = @"sigilo_installed_time_v1";
+static void sig_installed_invalidate(void) { g_installed_time = 0; }
+static NSArray<NSDictionary *> *sig_installed_apps(NSString **diagOut) {
+    // Enumerating installed apps is expensive (MCM/WS): memory + disk cache for 10 min.
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (!g_installed_cache) {
+        NSArray *saved = [NSUserDefaults.standardUserDefaults arrayForKey:kSigInstalledCacheKey];
+        NSTimeInterval ts = [NSUserDefaults.standardUserDefaults doubleForKey:kSigInstalledTimeKey];
+        if (saved) { g_installed_cache = saved; g_installed_time = ts; }
+    }
+    if (g_installed_cache && now - g_installed_time < 600.0) {
+        if (diagOut) *diagOut = g_installed_diag;
+        return g_installed_cache;
+    }
+    NSMutableDictionary<NSString *, NSDictionary *> *byBid = [NSMutableDictionary dictionary];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY | RTLD_GLOBAL);
+        dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY | RTLD_GLOBAL);
+    });
+    NSUInteger ws = sig_workspace_apps(byBid);
+    NSUInteger mi = 0, mcm = 0;
+    if (!byBid.count) mi = sig_mobileinstallation_apps(byBid);
+    if (!byBid.count) mcm = sig_mcm_apps(byBid);
+    g_installed_diag = [NSString stringWithFormat:@"WS %lu · MI %lu · MCM %lu", (unsigned long)ws, (unsigned long)mi, (unsigned long)mcm];
+    if (diagOut) *diagOut = g_installed_diag;
+    NSArray *res = [byBid.allValues sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
+    }];
+    g_installed_cache = res;
+    g_installed_time = now;
+    [NSUserDefaults.standardUserDefaults setObject:res forKey:kSigInstalledCacheKey];
+    [NSUserDefaults.standardUserDefaults setDouble:now forKey:kSigInstalledTimeKey];
+    return res;
+}
+
+// Manually tracked apps (iOS 26 blocks installed app enumeration).
+// Apps installed through Sigilo are added automatically with their version.
+static NSString *const kSigTrackedKey = @"sigilo_tracked_v1";
+static NSMutableDictionary *sig_tracked_all(void) {
+    NSDictionary *d = [NSUserDefaults.standardUserDefaults dictionaryForKey:kSigTrackedKey];
+    return d ? [d mutableCopy] : [NSMutableDictionary dictionary];
+}
+static void sig_tracked_save(NSDictionary *d) {
+    [NSUserDefaults.standardUserDefaults setObject:d forKey:kSigTrackedKey];
+    [NSUserDefaults.standardUserDefaults synchronize];
+}
+static void sig_tracked_set(NSString *bid, NSString *name, NSString *version, NSString *iconURL) {
+    if (!bid.length || [bid hasPrefix:@"com.apple."] || [bid isEqualToString:@"io.sigilo.app"]) return;
+    NSString *k = bid.lowercaseString;
+    NSMutableDictionary *all = sig_tracked_all();
+    NSDictionary *old = all[k];
+    NSMutableDictionary *e = [(old ?: @{}) mutableCopy];
+    e[@"bundleId"] = bid;
+    if (name.length) e[@"name"] = name; else if (!e[@"name"]) e[@"name"] = bid;
+    if (version.length) e[@"version"] = version; else if (!e[@"version"]) e[@"version"] = @"";
+    if (iconURL.length) e[@"iconURL"] = iconURL; else if (!e[@"iconURL"]) e[@"iconURL"] = @"";
+    if (![e[@"sourceName"] length]) {
+        for (SigApp *ca in sig_catalog_shared()) {
+            if (![ca.bundleId.lowercaseString isEqualToString:k]) continue;
+            if ([sig_cand_ver(ca) isEqualToString:version] || [ca.name isEqualToString:name]) {
+                if (ca.sourceName.length) { e[@"sourceName"] = ca.sourceName; break; }
+            }
+        }
+    }
+    all[k] = e;
+    sig_tracked_save(all);
+}
+static void sig_tracked_remove(NSString *bid) {
+    if (!bid.length) return;
+    NSMutableDictionary *all = sig_tracked_all();
+    [all removeObjectForKey:bid.lowercaseString];
+    sig_tracked_save(all);
+}
+// Set of apps already present on the iPhone (auto detection + tracked via Sigilo):
+// bundle ids + normalized names (safety net for bundles renamed at signing).
+static NSString *sig_norm_ver(NSString *v) {
+    return [[v ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+}
+static NSDictionary *sig_installed_sets(void) {
+    NSMutableSet *bids = [NSMutableSet set], *names = [NSMutableSet set];
+    NSMutableDictionary<NSString *, NSDictionary *> *tracked = [NSMutableDictionary dictionary];
+    for (NSDictionary *d in sig_installed_apps(NULL)) {
+        NSString *b = [d[@"bundleId"] lowercaseString]; if (b.length) [bids addObject:b];
+        NSString *n = sig_norm_name(d[@"name"] ?: @""); if (n.length) [names addObject:n];
+    }
+    for (NSDictionary *tr in sig_tracked_all().allValues) {
+        NSString *b = [tr[@"bundleId"] lowercaseString]; if (b.length) [bids addObject:b];
+        NSString *n = sig_norm_name(tr[@"name"] ?: @""); if (n.length) [names addObject:n];
+        if (b.length) tracked[b] = @{@"name": n ?: @"", @"version": sig_norm_ver(tr[@"version"])};
+    }
+    sig_log_crash([NSString stringWithFormat:@"INSTALLED sets bids=%lu names=%lu diag=%@", (unsigned long)bids.count, (unsigned long)names.count, g_installed_diag ?: @"-"]);
+    return @{@"bids": bids, @"names": names, @"tracked": tracked};
+}
+static NSDictionary *sig_replaced_all(void);
+// Checks that a catalog entry really matches the tracked installed app
+// (and not a mod/variant that merely shares the same bundle id).
+static BOOL sig_matches_tracked(SigApp *a, NSDictionary *tr) {
+    if (!tr) return YES;
+    NSString *tn = tr[@"name"] ?: @"", *tv = tr[@"version"] ?: @"";
+    NSString *an = sig_norm_name(a.name ?: @"");
+    NSString *av = sig_norm_ver(a.version);
+    if (tn.length && an.length && [tn isEqualToString:an]) return YES;
+    if (tv.length && av.length && [tv isEqualToString:av]) return YES;
+    return NO;
+}
+static BOOL sig_app_is_installed(SigApp *a, NSDictionary *sets) {
+    NSSet *bids = sets[@"bids"], *names = sets[@"names"];
+    NSDictionary *tracked = sets[@"tracked"] ?: @{};
+    NSString *b = a.bundleId.lowercaseString ?: @"";
+    if (b.length) {
+        NSDictionary *replaced = sig_replaced_all();
+        NSString *nb = replaced[b];
+        NSMutableArray<NSString *> *cand = [NSMutableArray arrayWithObject:b];
+        NSString *al = sig_bundle_alias(b);
+        if (al.length) [cand addObject:al.lowercaseString];
+        if (nb.length) [cand addObject:nb];
+        for (NSString *ib in bids) {
+            NSString *ia = sig_bundle_alias(ib);
+            if (ia.length && [ia.lowercaseString isEqualToString:b]) [cand addObject:ib];
+        }
+        BOOL bidHit = NO;
+        for (NSString *cb in cand) {
+            if (![bids containsObject:cb]) continue;
+            bidHit = YES;
+            NSDictionary *tr = tracked[cb];
+            if (sig_matches_tracked(a, tr)) return YES;
+        }
+        if (bidHit) return NO; // bundle id installed but another variant/mod: not installed
+        if (![b hasPrefix:@"com.unknown."]) return NO; // bundle id exploitable : le nom seul ne suffit pas
+    }
+    // Name fallback only when the catalog has no reliable bundle id.
+    NSString *n = sig_norm_name(a.name ?: @"");
+    if (!(n.length && [names containsObject:n])) return NO;
+    // If a tracked name has a known version, accept only the right version.
+    for (NSDictionary *tr in tracked.allValues) {
+        if (![tr[@"name"] isEqualToString:n]) continue;
+        NSString *tv = tr[@"version"] ?: @"", *av = sig_norm_ver(a.version);
+        if (tv.length && av.length && ![tv isEqualToString:av]) return NO;
+    }
+    return YES;
+}
+// A bundle id replaced by an update (e.g. signing renames the bundle id):
+// the old app may remain installed, we no longer want to propose it for update.
+static NSString *const kSigReplacedKey = @"sigilo_replaced_v1";
+static NSString *g_pending_replace_old = nil;
+static NSDictionary *sig_replaced_all(void) {
+    NSDictionary *d = [NSUserDefaults.standardUserDefaults dictionaryForKey:kSigReplacedKey];
+    return d ?: @{};
+}
+static void sig_replaced_add(NSString *oldBid, NSString *newBid) {
+    if (!oldBid.length || !newBid.length) return;
+    NSMutableDictionary *m = [sig_replaced_all() mutableCopy];
+    m[oldBid.lowercaseString] = newBid.lowercaseString;
+    [NSUserDefaults.standardUserDefaults setObject:m forKey:kSigReplacedKey];
+    [NSUserDefaults.standardUserDefaults synchronize];
+}
+
+#pragma mark - Signer
+
+@interface SigSigner : NSObject
++ (void)signIPA:(NSString *)ipaPath name:(NSString *)name bundle:(NSString *)bundle version:(NSString *)version minOS:(NSString *)minOS cert:(NSDictionary *)cert injectTweaks:(BOOL)inject completion:(void (^)(NSString *outPath, NSString *error))cb;
+@end
+@implementation SigSigner
++ (void)signIPA:(NSString *)ipaPath name:(NSString *)name bundle:(NSString *)bundle version:(NSString *)version minOS:(NSString *)minOS cert:(NSDictionary *)cert injectTweaks:(BOOL)inject completion:(void (^)(NSString *, NSString *))cb {
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *work = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"sig-sign-%@", NSUUID.UUID.UUIDString]];
+        NSString *err = nil;
+        NSString *out = nil;
+        if (sig_unzip(ipaPath.UTF8String, work.UTF8String) != 0) err = T(@"Extraction IPA échouée");
+        NSString *app = err ? nil : sig_find_app(work);
+        if (!err && !app) err = T(@"Payload/*.app introuvable");
+        if (!err) {
+            NSString *plistPath = [app stringByAppendingPathComponent:@"Info.plist"];
+            NSMutableDictionary *info = [NSMutableDictionary dictionaryWithContentsOfFile:plistPath];
+            if (!info) err = T(@"Info.plist illisible");
+            else {
+                if (name.length) { info[@"CFBundleDisplayName"] = name; info[@"CFBundleName"] = name; }
+                if (bundle.length) info[@"CFBundleIdentifier"] = bundle;
+                // Keep the app's real bundle id even with an exact App ID profile: zsign still embeds the
+                // profile and iOS accepts it (same behaviour as Feather, apps coexist). Renaming to the
+                // profile App ID made every signed app overwrite the previous one.
+                if (cert && cert[@"prov"]) {
+                    NSString *appid = sig_profile_appid(sig_cert_path(cert, @"prov"));
+                    NSString *cur = info[@"CFBundleIdentifier"];
+                    sig_log_crash([NSString stringWithFormat:@"INSTALL bundle keep %@ (profil %@)", cur ?: @"?", appid ?: @"?"]);
+                }
+                if (version.length) { info[@"CFBundleShortVersionString"] = version; info[@"CFBundleVersion"] = version; }
+                if (minOS.length) info[@"MinimumOSVersion"] = minOS;
+                NSData *pd = [NSPropertyListSerialization dataWithPropertyList:info format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+                if (![pd writeToFile:plistPath atomically:YES]) err = T(@"Écriture Info.plist échouée");
+                // Extensions (widget, notification service...): their bundle id and entitlements do
+                // not match the certificate's exact App ID profile -> iOS refuses installation
+                // (extension/main mismatch). Remove them, the main app does not need them.
+                if (!err) {
+                    NSArray *extDirs = @[@"PlugIns", @"Extensions", @"Watch", @"WatchKit"];
+                    for (NSString *d in extDirs) {
+                        NSString *p = [app stringByAppendingPathComponent:d];
+                        BOOL isDir = NO;
+                        if ([fm fileExistsAtPath:p isDirectory:&isDir] && isDir) {
+                            [fm removeItemAtPath:p error:nil];
+                            sig_log_crash([NSString stringWithFormat:@"INSTALL retiré %@ (profil App ID exact)", d]);
+                        }
+                    }
+                }
+            }
+            NSString *exec = info[@"CFBundleExecutable"];
+            NSString *execPath = exec ? [app stringByAppendingPathComponent:exec] : nil;
+            if (!err && !execPath) err = T(@"CFBundleExecutable manquant");
+            if (!err) sig_chmod(execPath, 0755);
+            // injection tweaks .dylib
+            if (!err && inject) {
+                NSString *tdir = sig_docs(@"Tweaks");
+                for (NSString *f in [fm contentsOfDirectoryAtPath:tdir error:nil]) {
+                    if (![f.pathExtension.lowercaseString isEqualToString:@"dylib"]) continue;
+                    NSString *src = [tdir stringByAppendingPathComponent:f];
+                    NSString *dst = [app stringByAppendingPathComponent:f];
+                    [fm removeItemAtPath:dst error:nil];
+                    if (![fm copyItemAtPath:src toPath:dst error:nil]) { err = [NSString stringWithFormat:T(@"Copie %@ échouée"), f]; break; }
+                    sig_chmod(dst, 0755);
+                    NSString *loadPath = [@"@executable_path/" stringByAppendingString:f];
+                    if (!InjectDyLib(execPath, loadPath, false)) { err = [NSString stringWithFormat:T(@"Injection %@ échouée"), f]; break; }
+                }
+            }
+            if (!err) {
+                [fm removeItemAtPath:[app stringByAppendingPathComponent:@"_CodeSignature"] error:nil];
+                [fm removeItemAtPath:[app stringByAppendingPathComponent:@"embedded.mobileprovision"] error:nil];
+                BOOL adhoc = (cert == nil);
+                NSString *p12 = adhoc ? @"" : sig_cert_path(cert, @"p12");
+                NSString *prov = adhoc ? @"" : sig_cert_path(cert, @"prov");
+                NSString *pass = adhoc ? @"" : (sig_kc_get(cert[@"id"]) ?: @"");
+                if (adhoc) {
+                    sig_log_crash([NSString stringWithFormat:@"INSTALL cert ad-hoc (aucun certificat importe)"]);
+                    err = T(@"Aucun certificat importé : iOS refuse une app signée ad-hoc. Réglages → + : importe ton .p12 et ton .mobileprovision.");
+                } else {
+                    sig_log_crash([NSString stringWithFormat:@"INSTALL cert %@ p12=%d prov=%@", cert[@"name"] ?: @"?", p12.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:p12], sig_profile_summary(prov)]);
+                    __block BOOL ok = NO;
+                    int rc = zsign(app, prov, p12, pass, @"", @"", @"", @"", adhoc, NO, ^(BOOL success){ ok = success; });
+                    if (rc != 0 || !ok) err = T(@"Signature certificat échouée (cert/password/provision ?)");
+                    NSString *emb = [app stringByAppendingPathComponent:@"embedded.mobileprovision"];
+                    NSString *sigdir = [app stringByAppendingPathComponent:@"_CodeSignature"];
+                    sig_log_crash([NSString stringWithFormat:@"INSTALL signed emb=%d codesig=%d", [[NSFileManager defaultManager] fileExistsAtPath:emb], [[NSFileManager defaultManager] fileExistsAtPath:sigdir]]);
+                }
+            }
+            if (!err) {
+                NSString *base = [[ipaPath.lastPathComponent stringByDeletingPathExtension] stringByAppendingString:@"-signe.ipa"];
+                out = [sig_docs(@"Signes") stringByAppendingPathComponent:sig_safe(base)];
+                [fm removeItemAtPath:out error:nil];
+                if (sig_zip_dir(work.UTF8String, out.UTF8String) != 0) { err = T(@"Création de l'IPA signée échouée"); out = nil; }
+            }
+        }
+        [fm removeItemAtPath:work error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (out) sig_notify_files();
+            cb(out, err);
+        });
+    });
+}
+@end
+
+#pragma mark - Installer
+
+@interface SigInstaller : NSObject
++ (void)signAndInstall:(NSString *)path from:(UIViewController *)vc;
++ (void)signAndInstall:(NSString *)path name:(NSString *)name bundle:(NSString *)bundle version:(NSString *)version from:(UIViewController *)vc;
++ (void)install:(NSString *)ipaPath from:(UIViewController *)vc dismiss:(UIAlertController *)wait;
++ (NSString *)catalogNameForIPA:(NSString *)ipaPath;
+@end
+// Finds the catalog name of an IPA from its file name (no spaces,
+// e.g. Discord_Astral.ipa, Astral.ipa, Discord_0.36.0_Astral_0.36.0.ipa) and its bundle.
+// Avoids keeping the CFBundleDisplayName "Enmity" of an Astral IPA.
+static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
+    if (!stem.length) return nil;
+    NSString *sb = nil, *sv = nil, *svv = nil, *scv = nil;
+    sig_src_parts(stem, &sb, &sv, &svv, &scv);
+    sb = sb ?: @""; sv = sv ?: @"";
+    NSString *bid = ident.lowercaseString ?: @"";
+    NSString *al = bid.length ? sig_bundle_alias(bid) : nil;
+    NSString *fallback = nil;
+    for (SigApp *a in sig_catalog_shared()) {
+        NSString *ab = a.bundleId.lowercaseString ?: @"";
+        BOOL sameBundle = bid.length && ([ab isEqualToString:bid] || (al.length && [ab isEqualToString:al.lowercaseString]));
+        if (!sameBundle) continue;
+        NSString *cb = nil, *cv = nil, *cvv = nil, *ccv = nil;
+        sig_src_parts(a.name, &cb, &cv, &cvv, &ccv);
+        cb = cb ?: @""; cv = cv ?: @"";
+        BOOL variantMatch = sv.length && cv.length && [sv isEqualToString:cv];
+        BOOL exactBase = variantMatch && sb.length && cb.length && [sb isEqualToString:cb];
+        BOOL byVariantName = !sv.length && sb.length && cv.length && [sb isEqualToString:cv];
+        BOOL coreMatch = !sv.length && sb.length && !cv.length && [sb isEqualToString:cb];
+        if (exactBase) return a.name;
+        if ((variantMatch || byVariantName || coreMatch) && !fallback) fallback = a.name;
+    }
+    return fallback;
+}
+
+@implementation SigInstaller
+
++ (void)signAndInstall:(NSString *)path from:(UIViewController *)vc {
+    [self signAndInstall:path name:nil bundle:nil version:nil from:vc];
+}
+
++ (void)signAndInstall:(NSString *)path name:(NSString *)name bundle:(NSString *)bundle version:(NSString *)version from:(UIViewController *)vc {
+    sig_log_crash([NSString stringWithFormat:@"INSTALL sign start %@", path.lastPathComponent ?: @"?"]);
+    NSArray *certs = sig_certs_load();
+    sig_log_crash([NSString stringWithFormat:@"INSTALL sign certs=%lu first=%@", (unsigned long)certs.count, certs.firstObject[@"name"] ?: @"aucun"]);
+    NSDictionary *cert = certs.firstObject;
+    NSString *tdir = sig_docs(@"Tweaks");
+    long dylibs = 0;
+    for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:tdir error:nil])
+        if ([f.pathExtension.lowercaseString isEqualToString:@"dylib"]) dylibs++;
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:T(@"Signature") message:T(@"En cours…") preferredStyle:UIAlertControllerStyleAlert];
+    [vc presentViewController:wait animated:YES completion:nil];
+    [SigSigner signIPA:path name:nil bundle:nil version:nil minOS:nil cert:cert injectTweaks:(dylibs > 0) completion:^(NSString *out, NSString *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (err) { sig_log_crash([NSString stringWithFormat:@"INSTALL sign ERR %@", err]); [wait dismissViewControllerAnimated:YES completion:^{ sig_alert(vc, T(@"Échec signature"), err); }]; return; }
+            sig_log_crash([NSString stringWithFormat:@"INSTALL sign OK %@", out.lastPathComponent ?: @"?"]);
+            [self install:out from:vc dismiss:wait name:name bundle:bundle version:version];
+        });
+    }];
+}
+
++ (NSString *)catalogNameForIPA:(NSString *)ipaPath {
+    NSString *stem = ipaPath.lastPathComponent.stringByDeletingPathExtension;
+    if ([stem hasSuffix:@"-signe"]) stem = [stem substringToIndex:stem.length - 6];
+    for (SigApp *a in sig_catalog_shared()) {
+        if ([a.name isEqualToString:stem] || [sig_safe(a.name) isEqualToString:stem]) return a.name;
+    }
+    return nil;
+}
+
++ (void)install:(NSString *)ipaPath from:(UIViewController *)vc dismiss:(UIAlertController *)wait {
+    [self install:ipaPath from:vc dismiss:wait name:nil bundle:nil version:nil];
+}
+
++ (void)install:(NSString *)ipaPath from:(UIViewController *)vc dismiss:(UIAlertController *)wait name:(NSString *)name bundle:(NSString *)bundle version:(NSString *)version {
+    // If the IPA comes from the catalog (downloaded file), find its exact name
+    // (e.g. "Discord 359.0 Astral 0.36.0") to avoid inheriting the Info.plist name
+    // of another mod ("Discord Enmity").
+    if (!name.length && !bundle.length && !version.length) {
+        NSString *cn = [self catalogNameForIPA:ipaPath];
+        if (cn.length) {
+            name = cn;
+            for (SigApp *a in sig_catalog_shared()) if ([a.name isEqualToString:cn]) {
+                bundle = a.bundleId; version = sig_cand_ver(a); break;
+            }
+        }
+    }
+    NSString *stem = ipaPath.lastPathComponent.stringByDeletingPathExtension;
+    if ([stem hasSuffix:@"-signe"]) stem = [stem substringToIndex:stem.length - 6];
+    UIAlertController *spinner = wait ?: [UIAlertController alertControllerWithTitle:T(@"Installation") message:T(@"Préparation…") preferredStyle:UIAlertControllerStyleAlert];
+    if (!wait) [vc presentViewController:spinner animated:YES completion:nil];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSString *work = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"sig-meta-%@", NSUUID.UUID.UUIDString]];
+        NSString *ident = nil, *ver = @"1.0", *title = nil;
+        if (sig_unzip(ipaPath.UTF8String, work.UTF8String) == 0) {
+            NSString *app = sig_find_app(work);
+            if (app) {
+                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[app stringByAppendingPathComponent:@"Info.plist"]];
+                ident = info[@"CFBundleIdentifier"];
+                ver = info[@"CFBundleShortVersionString"] ?: info[@"CFBundleVersion"] ?: @"1.0";
+                title = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: info[@"CFBundleExecutable"];
+            }
+        }
+        [[NSFileManager defaultManager] removeItemAtPath:work error:nil];
+        if (!ident.length) ident = @"com.unknown.app";
+        if (!title.length) title = ipaPath.lastPathComponent;
+        // The manifest must carry the REAL bundle id/version of the signed IPA (Info.plist),
+        // otherwise iOS refuses installation (manifest/app mismatch) when the profile renamed
+        // the bundle id (e.g. Delta: com.gloop.deltamobile -> org.kale2205.dusk5561).
+        if (bundle.length && ![bundle isEqualToString:ident])
+            sig_log_crash([NSString stringWithFormat:@"INSTALL meta utilise bundle IPA %@ (demande %@ ignoree)", ident, bundle]);
+        if (version.length && ![version isEqualToString:ver])
+            sig_log_crash([NSString stringWithFormat:@"INSTALL meta utilise version IPA %@ (demande %@ ignoree)", ver, version]);
+        BOOL catalogHit = NO;
+        if (!name.length) {
+            NSString *cn = sig_catalog_name_for_stem(stem, ident);
+            if (cn.length) {
+                title = cn;
+                catalogHit = YES;
+            }
+        }
+        if (name.length) title = name;
+        else if (!catalogHit && title.length) {
+            // Without a catalog name: if the file name carries a variant of the same
+            // base (e.g. "Discord Astral" vs plist "Discord Enmity"), prefer the file.
+            NSString *fb = nil, *fv = nil, *fvv = nil, *fcv = nil;
+            sig_src_parts(stem, &fb, &fv, &fvv, &fcv);
+            NSString *pb = nil, *pv = nil, *pvv = nil, *pcv = nil;
+            sig_src_parts(title, &pb, &pv, &pvv, &pcv);
+            if (fv.length && fb.length && [fb isEqualToString:pb] && ![fv isEqualToString:pv]) {
+                title = stem;
+                if (fvv.length) ver = fvv;
+            }
+        }
+        if (g_pending_replace_old.length) {
+            if (ident.length && ![ident.lowercaseString isEqualToString:g_pending_replace_old.lowercaseString]) {
+                sig_replaced_add(g_pending_replace_old, ident);
+                sig_tracked_remove(g_pending_replace_old);
+            }
+            g_pending_replace_old = nil;
+        }
+        if (ident.length && ![ident isEqualToString:@"com.unknown.app"]) sig_tracked_set(ident, title, ver, nil);
+        sig_log_crash([NSString stringWithFormat:@"INSTALL meta ident=%@ ver=%@ title=%@", ident, ver, title]);
+        char localIpa[512] = {0};
+        int rc = sig_ota_start(ipaPath.UTF8String, ident.UTF8String, ver.UTF8String, title.UTF8String, localIpa, sizeof localIpa);
+        NSString *localURL = rc == 0 ? [NSString stringWithUTF8String:localIpa] : nil;
+        sig_log_crash([NSString stringWithFormat:@"INSTALL ota rc=%d url=%@", rc, localURL ?: @"-"]);
+        NSString *errMsg = nil;
+        NSURL *plistURL = nil;
+        if (rc != 0) {
+            errMsg = [NSString stringWithFormat:T(@"Serveur d'installation local: erreur %d"), rc];
+        } else {
+            NSURLComponents *comp = [NSURLComponents componentsWithString:@"https://api.palera.in/genPlist"];
+            comp.queryItems = @[
+                [NSURLQueryItem queryItemWithName:@"bundleid" value:ident],
+                [NSURLQueryItem queryItemWithName:@"name" value:title],
+                [NSURLQueryItem queryItemWithName:@"version" value:ver],
+                [NSURLQueryItem queryItemWithName:@"fetchurl" value:localURL],
+            ];
+            plistURL = comp.URL;
+            if (!plistURL) errMsg = T(@"URL de manifeste invalide");
+        }
+        if (!errMsg) {
+            __block NSInteger status = 0;
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:plistURL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10];
+            [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+                status = [(NSHTTPURLResponse *)r statusCode];
+                dispatch_semaphore_signal(sem);
+            }] resume];
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC));
+            sig_log_crash([NSString stringWithFormat:@"INSTALL manifest http=%ld", (long)status]);
+            if (status != 200) errMsg = T(@"Serveur de manifeste injoignable (api.palera.in). Vérifie la connexion Internet.");
+        }
+        NSString *manifestURL = errMsg ? nil : plistURL.absoluteString;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (errMsg) { sig_log_crash([NSString stringWithFormat:@"INSTALL ERR %@", errMsg]); [spinner dismissViewControllerAnimated:YES completion:^{ sig_alert(vc, T(@"Échec installation"), errMsg); }]; return; }
+            sig_install_watch_start();
+            NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+            NSString *enc = [manifestURL stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+            NSURL *u = [NSURL URLWithString:[@"itms-services://?action=download-manifest&url=" stringByAppendingString:enc]];
+            [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL ok) {
+                sig_log_crash([NSString stringWithFormat:@"INSTALL openURL ok=%d", ok]);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [[NSNotificationCenter defaultCenter] postNotificationName:@"sigilo_ota_opened" object:nil userInfo:@{@"ok": @(ok)}];
+                    [spinner dismissViewControllerAnimated:YES completion:^{
+                        if (!ok) { sig_install_watch_stop(); sig_alert(vc, T(@"Échec installation"), T(@"iOS a refusé le lien d'installation")); }
+                    }];
+                });
+            }];
+        });
+    });
+}
+@end
+
+#pragma mark - Sources
+
+@interface SourcesViewController : UIViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
+@property (strong, nonatomic) NSMutableArray<SigApp *> *apps;
+@property (strong, nonatomic) NSArray<SigRow *> *filtered;
+@property (strong, nonatomic) NSMutableDictionary<NSString *, NSNumber *> *sourceCounts;
+@property (strong, nonatomic) NSMutableArray<NSString *> *sourceErrors;
+@property (strong, nonatomic) NSArray<NSDictionary *> *sources;
+@property (strong, nonatomic) UITableView *table;
+@property (strong, nonatomic) SigSearchBar *search;
+@property (strong, nonatomic) UILabel *titleLabel;
+@property (strong, nonatomic) UILabel *sectionLabel;
+@property (strong, nonatomic) UIButton *plusBtn;
+@property (strong, nonatomic) UIButton *sortBtn;
+@property (strong, nonatomic) UIButton *sourceBtn;
+@property (strong, nonatomic) UIButton *installedBtn;
+@property (nonatomic) BOOL installedOnly;
+@property (strong, nonatomic) NSDictionary *installedSets;
+@property (nonatomic, copy) NSString *selectedSource;
+@property (nonatomic, copy) NSString *query;
+@property (nonatomic) NSInteger sortMode;
+@property (nonatomic) NSInteger loadGen;
+@property (nonatomic) NSInteger refreshToken;
+@end
+
+@implementation SourcesViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.apps = [NSMutableArray array]; self.filtered = @[];
+    self.sourceCounts = [NSMutableDictionary dictionary]; self.sourceErrors = [NSMutableArray array];
+    self.sources = @[]; self.query = @""; self.sortMode = 0;
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(loadSources) name:@"sigilo_sources_changed" object:nil];
+    sig_apply_bg(self);
+    self.titleLabel = [[UILabel alloc] init];
+    self.titleLabel.text = @"Sigilo";
+    self.titleLabel.font = [UIFont systemFontOfSize:34 weight:UIFontWeightHeavy];
+    self.titleLabel.textColor = UIColor.labelColor;
+    [self.view addSubview:self.titleLabel];
+    self.plusBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *pcfg = [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightSemibold];
+    [self.plusBtn setImage:[UIImage systemImageNamed:@"plus" withConfiguration:pcfg] forState:UIControlStateNormal];
+    self.plusBtn.tintColor = UIColor.labelColor;
+    self.plusBtn.backgroundColor = sig_page_card_color();
+    self.plusBtn.layer.cornerRadius = 20;
+    self.plusBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    self.plusBtn.layer.shadowColor = UIColor.blackColor.CGColor;
+    self.plusBtn.layer.shadowOpacity = 0.08;
+    self.plusBtn.layer.shadowRadius = 6;
+    self.plusBtn.layer.shadowOffset = CGSizeMake(0, 2);
+    [self.plusBtn addTarget:self action:@selector(plusTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.plusBtn];
+    self.search = [[SigSearchBar alloc] init];
+    __weak SourcesViewController *weakSelf = self;
+    self.search.onChange = ^(NSString *q) {
+        weakSelf.query = q ?: @"";
+        [weakSelf applyFilters];
+    };
+    [self.view addSubview:self.search];
+    self.sourceBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.sourceBtn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    self.sourceBtn.layer.cornerRadius = 17;
+    self.sourceBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    self.sourceBtn.showsMenuAsPrimaryAction = YES;
+    [self.view addSubview:self.sourceBtn];
+    self.installedBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.installedBtn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    self.installedBtn.layer.cornerRadius = 17;
+    self.installedBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    [self.installedBtn setTitle:T(@"Installées") forState:UIControlStateNormal];
+    [self.installedBtn addTarget:self action:@selector(installedTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.installedBtn];
+    self.sectionLabel = [[UILabel alloc] init];
+    self.sectionLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
+    self.sectionLabel.textColor = UIColor.secondaryLabelColor;
+    self.sectionLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.view addSubview:self.sectionLabel];
+    self.sortBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.sortBtn setTitle:T(@"Tri") forState:UIControlStateNormal];
+    self.sortBtn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    [self.sortBtn setTitleColor:UIColor.systemBlueColor forState:UIControlStateNormal];
+    self.sortBtn.showsMenuAsPrimaryAction = YES;
+    self.sortBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentRight;
+    [self.view addSubview:self.sortBtn];
+    self.table = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStylePlain];
+    self.table.backgroundColor = UIColor.clearColor;
+    self.table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.table.rowHeight = 74;
+    self.table.estimatedRowHeight = 0;
+    self.table.dataSource = self; self.table.delegate = self;
+    self.table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.table.showsVerticalScrollIndicator = NO;
+    UIRefreshControl *rc = [[UIRefreshControl alloc] init];
+    [rc addTarget:self action:@selector(refreshSources) forControlEvents:UIControlEventValueChanged];
+    self.table.refreshControl = rc;
+    [self.view addSubview:self.table];
+    [self rebuildMenus];
+    [self loadSources];
+}
+
+- (void)layoutChrome {
+    UIEdgeInsets ins = self.view.safeAreaInsets;
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    CGFloat top = ins.top + 6;
+    self.titleLabel.frame = CGRectMake(20, top - 2, w - 90, 42);
+    self.plusBtn.frame = CGRectMake(w - 60, top + 1, 40, 40);
+    self.search.frame = CGRectMake(16, top + 50, w - 32, 50);
+    CGFloat chipsY = top + 106;
+    CGFloat instW = 104;
+    self.sourceBtn.frame = CGRectMake(16, chipsY, w - 32 - instW - 8, 34);
+    self.installedBtn.frame = CGRectMake(w - 16 - instW, chipsY, instW, 34);
+    self.sectionLabel.frame = CGRectMake(22, chipsY + 44, w - 110, 16);
+    self.sortBtn.frame = CGRectMake(w - 102, chipsY + 38, 82, 28);
+    CGFloat y = chipsY + 66;
+    self.table.frame = CGRectMake(0, y, w, h - y);
+    self.table.contentInset = UIEdgeInsetsMake(4, 0, 12, 0);
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.navigationController setNavigationBarHidden:YES animated:NO];
+    self.installedSets = sig_installed_sets();
+    [self layoutChrome];
+    [self applyFilters];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self layoutChrome];
+}
+
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    return self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)prev {
+    [super traitCollectionDidChange:prev];
+    if (prev && prev.userInterfaceStyle != self.traitCollection.userInterfaceStyle) [self setNeedsStatusBarAppearanceUpdate];
+}
+
+- (void)updateFilterButtons {
+    NSString *st = T(@"Tri");
+    if (self.sortMode == 1) st = T(@"Tri : Z ↓");
+    else if (self.sortMode == 2) st = T(@"Tri : Date ↓");
+    else if (self.sortMode == 3) st = T(@"Tri : Date ↑");
+    else if (self.sortMode == 4) st = T(@"Tri : Jour");
+    else if (self.sortMode == 5) st = T(@"Tri : 3 jours");
+    else if (self.sortMode == 6) st = T(@"Tri : Semaine");
+    else if (self.sortMode == 7) st = T(@"Tri : Mois");
+    [self.sortBtn setTitle:st forState:UIControlStateNormal];
+}
+
+- (void)installedTapped {
+    self.installedOnly = !self.installedOnly;
+    [self updateInstalledButton];
+    [self applyFilters];
+}
+
+- (void)updateInstalledButton {
+    BOOL on = self.installedOnly;
+    [self.installedBtn setTitle:(on ? T(@"Installées ✓") : T(@"Installées")) forState:UIControlStateNormal];
+    [self.installedBtn setTitleColor:(on ? UIColor.whiteColor : sig_chip_text_color()) forState:UIControlStateNormal];
+    self.installedBtn.backgroundColor = on ? UIColor.systemGreenColor : sig_chip_bg_color();
+}
+
+- (void)updateSourceButton {
+    NSString *name = self.selectedSource;
+    NSString *title = name.length ? name : T(@"Toutes les sources");
+    if (title.length > 24) title = [[title substringToIndex:23] stringByAppendingString:@"…"];
+    [self.sourceBtn setTitle:[title stringByAppendingString:@"  ▾"] forState:UIControlStateNormal];
+    [self.sourceBtn setTitleColor:(name.length ? UIColor.whiteColor : sig_chip_text_color()) forState:UIControlStateNormal];
+    self.sourceBtn.backgroundColor = name.length ? UIColor.systemBlueColor : sig_chip_bg_color();
+}
+
+- (void)rebuildMenus {
+    // Source selector: native dropdown menu (replaces horizontally scrolling chips).
+    NSMutableArray<UIMenuElement *> *srcItems = [NSMutableArray array];
+    __weak SourcesViewController *ws = self;
+    void (^addSource)(NSString *, NSUInteger) = ^(NSString *name, NSUInteger count) {
+        NSString *t = [NSString stringWithFormat:T(@"%@ (%lu)"), name ?: T(@"Toutes les sources"), (unsigned long)count];
+        UIAction *a = [UIAction actionWithTitle:t image:nil identifier:nil handler:^(UIAction *x){
+            SourcesViewController *s = ws; if (!s) return;
+            s.selectedSource = name;
+            [s rebuildMenus];
+            [s applyFilters];
+        }];
+        BOOL on = (name == nil && self.selectedSource == nil) || (name && [self.selectedSource isEqualToString:name]);
+        a.state = on ? UIMenuElementStateOn : UIMenuElementStateOff;
+        if (name == nil) a.image = [UIImage systemImageNamed:@"square.stack.3d.up"];
+        [srcItems addObject:a];
+    };
+    addSource(nil, self.apps.count);
+    for (NSDictionary *src in self.sources) {
+        NSString *name = src[@"name"] ?: T(@"source");
+        NSNumber *n = self.sourceCounts[name] ?: @0;
+        addSource(name, n.unsignedIntegerValue);
+    }
+    self.sourceBtn.menu = [UIMenu menuWithChildren:srcItems];
+    [self updateSourceButton];
+    [self updateInstalledButton];
+    NSArray *stitles = @[T(@"Défaut (A → Z)"), T(@"Nom (Z → A)"), T(@"Date : récente → ancienne"), T(@"Date : ancienne → récente"), T(@"Date : aujourd’hui"), T(@"Date : 3 jours"), T(@"Date : cette semaine"), T(@"Date : ce mois")];
+    NSArray *sicons = @[@"arrow.down", @"arrow.up", @"calendar.badge.clock", @"calendar", @"sun.max", @"clock", @"calendar.day.timeline.left", @"calendar.circle"];
+    NSMutableArray<UIMenuElement *> *sitems = [NSMutableArray array];
+    for (NSUInteger i = 0; i < stitles.count; i++) {
+        NSInteger v = (NSInteger)i;
+        UIAction *a = [UIAction actionWithTitle:stitles[i] image:[UIImage systemImageNamed:sicons[i]] identifier:nil handler:^(UIAction *x){ self.sortMode = v; [self updateFilterButtons]; [self applyFilters]; }];
+        a.state = self.sortMode == v ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [sitems addObject:a];
+    }
+    self.sortBtn.menu = [UIMenu menuWithChildren:sitems];
+    [self updateFilterButtons];
+    [self layoutChrome];
+}
+
+- (void)refreshSources {
+    [self.apps removeAllObjects]; self.filtered = @[];
+    [self.sourceCounts removeAllObjects]; [self.sourceErrors removeAllObjects];
+    [self.table reloadData];
+    [self loadSources];
+}
+
+- (NSString *)customSourcesPath {
+    return [sig_docs(@"Sources") stringByAppendingPathComponent:@"sources.json"];
+}
+
+- (NSString *)importedSourcesDir {
+    NSString *d = [sig_docs(@"Sources") stringByAppendingPathComponent:@"Fichiers"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
+    return d;
+}
+
+- (NSArray<NSDictionary *> *)allSources {
+    NSMutableArray<NSDictionary *> *list = [NSMutableArray array];
+    NSString *path = [NSBundle.mainBundle pathForResource:@"sources" ofType:@"json"];
+    NSData *sd = [NSData dataWithContentsOfFile:path];
+    NSArray *bundled = sd ? [NSJSONSerialization JSONObjectWithData:sd options:0 error:nil] : @[];
+    if ([bundled isKindOfClass:NSArray.class]) {
+        for (id it in bundled) if ([it isKindOfClass:NSDictionary.class] && it[@"url"]) [list addObject:it];
+    }
+    NSData *cd = [NSData dataWithContentsOfFile:[self customSourcesPath]];
+    NSArray *custom = cd ? [NSJSONSerialization JSONObjectWithData:cd options:0 error:nil] : @[];
+    if ([custom isKindOfClass:NSArray.class]) {
+        for (id it in custom) if ([it isKindOfClass:NSDictionary.class] && it[@"url"]) [list addObject:it];
+    }
+    NSString *idir = [self importedSourcesDir];
+    NSArray *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:idir error:nil] ?: @[];
+    for (NSString *f in [files sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) {
+        if (![f.pathExtension.lowercaseString isEqualToString:@"json"]) continue;
+        [list addObject:@{@"name": f.stringByDeletingPathExtension, @"file": [idir stringByAppendingPathComponent:f]}];
+    }
+    return list;
+}
+
+- (NSArray<NSString *> *)urlsFromText:(NSString *)text {
+    NSMutableArray<NSString *> *urls = [NSMutableArray array];
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    for (NSString *line in [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *s = [line stringByTrimmingCharactersInSet:ws];
+        if ([s hasPrefix:@"http://"] || [s hasPrefix:@"https://"]) [urls addObject:s];
+    }
+    return urls;
+}
+
+- (NSInteger)clipboardURLCount {
+    NSString *clip = UIPasteboard.generalPasteboard.string;
+    return clip.length ? (NSInteger)[self urlsFromText:clip].count : 0;
+}
+
+- (NSString *)sourceNameForURL:(NSString *)url used:(NSMutableSet<NSString *> *)used {
+    NSURL *u = [NSURL URLWithString:url];
+    NSString *host = u.host.lowercaseString ?: @"source";
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (NSString *p in u.pathComponents) if (p.length && ![p isEqualToString:@"/"]) [parts addObject:p];
+    NSString *base = host;
+    if ([host isEqualToString:@"raw.githubusercontent.com"] && parts.count >= 2) {
+        base = [NSString stringWithFormat:@"%@/%@", parts[0], parts[1]];
+        if (parts.count >= 3) {
+            NSString *f = parts.lastObject;
+            if ([f.pathExtension.lowercaseString isEqualToString:@"json"]) f = f.stringByDeletingPathExtension;
+            BOOL generic = [f caseInsensitiveCompare:@"apps"] != NSOrderedSame && [f caseInsensitiveCompare:@"app-repo"] != NSOrderedSame && [f caseInsensitiveCompare:@"repo"] != NSOrderedSame && [f caseInsensitiveCompare:parts[1]] != NSOrderedSame;
+            if (f.length && generic) base = [base stringByAppendingFormat:@"/%@", f];
+        }
+    } else if ([host isEqualToString:@"github.com"] && parts.count >= 2) {
+        base = [NSString stringWithFormat:@"%@/%@", parts[0], parts[1]];
+    } else if (parts.count) {
+        NSString *f = parts.lastObject;
+        if ([f.pathExtension.lowercaseString isEqualToString:@"json"]) f = f.stringByDeletingPathExtension;
+        if (f.length && [f rangeOfString:@"."].location == NSNotFound) base = [NSString stringWithFormat:@"%@/%@", host, f];
+    }
+    NSString *name = base;
+    NSInteger n = 2;
+    while ([used containsObject:name]) name = [NSString stringWithFormat:@"%@ (%ld)", base, (long)n++];
+    return name;
+}
+
+- (void)pasteSources {
+    NSString *clip = UIPasteboard.generalPasteboard.string ?: @"";
+    NSArray<NSString *> *urls = [self urlsFromText:clip];
+    if (!urls.count) { sig_alert(self, T(@"Presse-papiers vide"), T(@"Copie une liste d'URLs (une par ligne) puis réessaie.")); return; }
+    NSMutableArray *custom = [NSMutableArray array];
+    NSData *cd = [NSData dataWithContentsOfFile:[self customSourcesPath]];
+    NSArray *prev = cd ? [NSJSONSerialization JSONObjectWithData:cd options:0 error:nil] : nil;
+    if ([prev isKindOfClass:NSArray.class]) custom = [prev mutableCopy];
+    NSMutableSet<NSString *> *seenURLs = [NSMutableSet set];
+    NSMutableSet<NSString *> *usedNames = [NSMutableSet set];
+    for (NSDictionary *d in custom) if ([d isKindOfClass:NSDictionary.class]) {
+        if (d[@"url"]) [seenURLs addObject:d[@"url"]];
+        if (d[@"name"]) [usedNames addObject:d[@"name"]];
+    }
+    NSData *sd = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"sources" ofType:@"json"]];
+    NSArray *bundled = sd ? [NSJSONSerialization JSONObjectWithData:sd options:0 error:nil] : @[];
+    if ([bundled isKindOfClass:NSArray.class]) for (NSDictionary *d in bundled) if ([d isKindOfClass:NSDictionary.class]) {
+        if (d[@"url"]) [seenURLs addObject:d[@"url"]];
+        if (d[@"name"]) [usedNames addObject:d[@"name"]];
+    }
+    NSArray *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[self importedSourcesDir] error:nil] ?: @[];
+    for (NSString *f in files) if ([f.pathExtension.lowercaseString isEqualToString:@"json"]) [usedNames addObject:f.stringByDeletingPathExtension];
+    NSInteger added = 0, skipped = 0;
+    for (NSString *url in urls) {
+        if ([seenURLs containsObject:url]) { skipped++; continue; }
+        [seenURLs addObject:url];
+        NSString *name = [self sourceNameForURL:url used:usedNames];
+        [usedNames addObject:name];
+        [custom addObject:@{@"name": name, @"url": url}];
+        added++;
+    }
+    if (!added) { sig_alert(self, T(@"Sources"), T(@"Ces sources sont déjà importées.")); return; }
+    NSData *nd = [NSJSONSerialization dataWithJSONObject:custom options:NSJSONWritingPrettyPrinted error:nil];
+    if (![nd writeToFile:[self customSourcesPath] atomically:YES]) { sig_alert(self, T(@"Import échoué"), T(@"Impossible d'enregistrer les sources.")); return; }
+    [self loadSources];
+    sig_alert(self, T(@"Sources ajoutées"), skipped ? [NSString stringWithFormat:T(@"%ld ajoutée(s), %ld déjà présente(s)."), (long)added, (long)skipped] : [NSString stringWithFormat:T(@"%ld source(s) ajoutée(s)."), (long)added]);
+}
+
+- (void)plusTapped {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Sources") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    NSInteger clipCount = [self clipboardURLCount];
+    NSString *pasteTitle = clipCount > 0 ? [NSString stringWithFormat:T(@"Coller la liste copiée (%ld URLs)"), (long)clipCount] : T(@"Coller une liste d'URLs");
+    [a addAction:[UIAlertAction actionWithTitle:pasteTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self pasteSources]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Ajouter par URL") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self promptSourceURL]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Importer un fichier .json") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self pickSourceFile]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Exporter les sources") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self exportSources]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Supprimer une source importée") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){ [self promptDeleteSource]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.barButtonItem = self.navigationItem.leftBarButtonItem;
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)promptDeleteSource {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSData *cd = [NSData dataWithContentsOfFile:[self customSourcesPath]];
+    NSArray *custom = cd ? [NSJSONSerialization JSONObjectWithData:cd options:0 error:nil] : @[];
+    if ([custom isKindOfClass:NSArray.class]) for (NSDictionary *d in custom) if ([d isKindOfClass:NSDictionary.class]) [names addObject:d[@"name"] ?: T(@"Source")];
+    NSArray *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[self importedSourcesDir] error:nil] ?: @[];
+    for (NSString *f in files) if ([f.pathExtension.lowercaseString isEqualToString:@"json"]) [names addObject:f.stringByDeletingPathExtension];
+    if (!names.count) { sig_alert(self, T(@"Sources"), T(@"Aucune source importée à supprimer.")); return; }
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Supprimer une source") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *name in names) {
+        [a addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){
+            NSData *cd = [NSData dataWithContentsOfFile:[self customSourcesPath]];
+            NSArray *cur = cd ? [NSJSONSerialization JSONObjectWithData:cd options:0 error:nil] : nil;
+            if ([cur isKindOfClass:NSArray.class]) {
+                NSMutableArray *keep = [NSMutableArray array];
+                for (NSDictionary *d in cur) if ([d isKindOfClass:NSDictionary.class] && ![name isEqualToString:(d[@"name"] ?: @"")]) [keep addObject:d];
+                NSData *nd = [NSJSONSerialization dataWithJSONObject:keep options:NSJSONWritingPrettyPrinted error:nil];
+                [nd writeToFile:[self customSourcesPath] atomically:YES];
+            }
+            NSString *fpath = [[self importedSourcesDir] stringByAppendingPathComponent:[sig_safe(name) stringByAppendingString:@".json"]];
+            [[NSFileManager defaultManager] removeItemAtPath:fpath error:nil];
+            if ([self.selectedSource isEqualToString:name]) self.selectedSource = nil;
+            [self loadSources];
+        }]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = self.view;
+    a.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)promptSourceURL {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Ajouter une source") message:T(@"Nom + URL du JSON (AltStore, Feather, eSign…)") preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *t){ t.placeholder = T(@"Nom"); }];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *t){ t.placeholder = T(@"https://…/apps.json"); t.autocapitalizationType = UITextAutocapitalizationTypeNone; t.keyboardType = UIKeyboardTypeURL; }];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Ajouter") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+        NSString *name = [a.textFields[0].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSString *url = [a.textFields[1].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (![url hasPrefix:@"http://"] && ![url hasPrefix:@"https://"]) { sig_alert(self, T(@"URL invalide"), T(@"L'URL doit commencer par http:// ou https://")); return; }
+        if (!name.length) name = [NSURL URLWithString:url].host ?: @"Source";
+        NSMutableArray *custom = [NSMutableArray array];
+        NSData *cd = [NSData dataWithContentsOfFile:[self customSourcesPath]];
+        NSArray *prev = cd ? [NSJSONSerialization JSONObjectWithData:cd options:0 error:nil] : nil;
+        if ([prev isKindOfClass:NSArray.class]) custom = [prev mutableCopy];
+        [custom addObject:@{@"name": name, @"url": url}];
+        NSData *nd = [NSJSONSerialization dataWithJSONObject:custom options:NSJSONWritingPrettyPrinted error:nil];
+        [nd writeToFile:[self customSourcesPath] atomically:YES];
+        [self loadSources];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)pickSourceFile {
+    UTType *t = [UTType typeWithFilenameExtension:@"json"] ?: UTTypeData;
+    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[t] asCopy:YES];
+    p.delegate = self; p.allowsMultipleSelection = YES;
+    [self presentViewController:p animated:YES completion:nil];
+}
+
+- (void)exportSources {
+    // Portable backup: added sources (name + URL) and imported JSON files.
+    NSMutableArray *custom = [NSMutableArray array];
+    NSData *cd = [NSData dataWithContentsOfFile:[self customSourcesPath]];
+    NSArray *prev = cd ? [NSJSONSerialization JSONObjectWithData:cd options:0 error:nil] : nil;
+    if ([prev isKindOfClass:NSArray.class]) {
+        for (id it in prev) if ([it isKindOfClass:NSDictionary.class] && it[@"url"]) [custom addObject:@{@"name": it[@"name"] ?: @"", @"url": it[@"url"]}];
+    }
+    NSMutableArray *files = [NSMutableArray array];
+    NSString *dir = [self importedSourcesDir];
+    NSArray *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil] ?: @[];
+    for (NSString *f in [names sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]) {
+        if (![f.pathExtension.lowercaseString isEqualToString:@"json"]) continue;
+        NSData *fd = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:f]];
+        if (!fd) continue;
+        id obj = [NSJSONSerialization JSONObjectWithData:fd options:0 error:nil];
+        if (!obj) continue;
+        [files addObject:@{@"name": f.stringByDeletingPathExtension, @"content": obj}];
+    }
+    if (!custom.count && !files.count) { sig_alert(self, T(@"Sources"), T(@"Aucune source à exporter.")); return; }
+    NSDictionary *backup = @{@"sigiloSourcesVersion": @1, @"custom": custom, @"files": files};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:backup options:NSJSONWritingPrettyPrinted error:nil];
+    NSString *edir = [sig_docs(@"Sources") stringByAppendingPathComponent:@"Export"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:edir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSDateFormatter *df = [[NSDateFormatter alloc] init]; df.dateFormat = @"yyyyMMdd-HHmm";
+    NSString *path = [edir stringByAppendingPathComponent:[NSString stringWithFormat:@"sigilo-sources-%@.json", [df stringFromDate:[NSDate date]]]];
+    if (!data || ![data writeToFile:path atomically:YES]) { sig_alert(self, T(@"Import échoué"), T(@"Impossible d'enregistrer les sources.")); return; }
+    UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
+    av.popoverPresentationController.sourceView = self.view;
+    av.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
+    [self presentViewController:av animated:YES completion:nil];
+}
+
+- (NSInteger)restoreBackup:(NSDictionary *)backup {
+    NSMutableArray *custom = [NSMutableArray array];
+    NSData *cd = [NSData dataWithContentsOfFile:[self customSourcesPath]];
+    NSArray *prev = cd ? [NSJSONSerialization JSONObjectWithData:cd options:0 error:nil] : nil;
+    if ([prev isKindOfClass:NSArray.class]) {
+        for (id it in prev) if ([it isKindOfClass:NSDictionary.class] && it[@"url"]) [custom addObject:it];
+    }
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *d in custom) if (d[@"url"]) [seen addObject:d[@"url"]];
+    NSMutableSet<NSString *> *usedNames = [NSMutableSet set];
+    for (NSDictionary *d in custom) if (d[@"name"]) [usedNames addObject:d[@"name"]];
+    NSInteger addedUrls = 0;
+    for (id it in backup[@"custom"]) {
+        if (![it isKindOfClass:NSDictionary.class] || !it[@"url"]) continue;
+        NSString *url = it[@"url"];
+        if ([seen containsObject:url]) continue;
+        [seen addObject:url];
+        NSString *name = [it[@"name"] length] ? it[@"name"] : [self sourceNameForURL:url used:usedNames];
+        if ([usedNames containsObject:name]) name = [self sourceNameForURL:url used:usedNames];
+        [usedNames addObject:name];
+        [custom addObject:@{@"name": name, @"url": url}];
+        addedUrls++;
+    }
+    if (addedUrls) {
+        NSData *nd = [NSJSONSerialization dataWithJSONObject:custom options:NSJSONWritingPrettyPrinted error:nil];
+        [nd writeToFile:[self customSourcesPath] atomically:YES];
+    }
+    NSInteger restoredFiles = 0;
+    NSString *dir = [self importedSourcesDir];
+    for (id it in backup[@"files"]) {
+        if (![it isKindOfClass:NSDictionary.class] || !it[@"name"] || !it[@"content"]) continue;
+        NSString *name = [sig_safe([it[@"name"] description]) stringByAppendingString:@".json"];
+        NSData *fd = [NSJSONSerialization dataWithJSONObject:it[@"content"] options:NSJSONWritingPrettyPrinted error:nil];
+        if (fd && [fd writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES]) restoredFiles++;
+    }
+    return addedUrls + restoredFiles;
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSString *dir = [self importedSourcesDir];
+    NSInteger added = 0, restored = 0;
+    BOOL restoredBackup = NO;
+    for (NSURL *u in urls) {
+        NSData *data = [NSData dataWithContentsOfFile:u.path];
+        id obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if ([obj isKindOfClass:NSDictionary.class] && obj[@"sigiloSourcesVersion"]) {
+            // Sigilo backup: restore URLs and imported JSON files.
+            restoredBackup = YES;
+            restored += [self restoreBackup:obj];
+            continue;
+        }
+        NSString *name = [sig_safe(u.lastPathComponent.stringByDeletingPathExtension) stringByAppendingString:@".json"];
+        NSString *dest = [dir stringByAppendingPathComponent:name];
+        [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
+        if ([[NSFileManager defaultManager] copyItemAtPath:u.path toPath:dest error:nil]) added++;
+    }
+    if (restoredBackup) {
+        [self loadSources];
+        sig_alert(self, T(@"Sources restaurées"), [NSString stringWithFormat:T(@"%ld élément(s) restauré(s)."), (long)restored]);
+        return;
+    }
+    if (added) [self loadSources];
+    else sig_alert(self, T(@"Import échoué"), T(@"Impossible de copier le fichier source."));
+}
+
+- (void)setSourceError:(NSString *)errStr forSource:(NSString *)name {
+    NSString *prefix = [name stringByAppendingString:@": "];
+    NSIndexSet *old = [self.sourceErrors indexesOfObjectsPassingTest:^BOOL(NSString *e, NSUInteger i, BOOL *stop) {
+        return [e hasPrefix:prefix];
+    }];
+    [self.sourceErrors removeObjectsAtIndexes:old];
+    if (errStr) [self.sourceErrors addObject:[prefix stringByAppendingString:errStr]];
+}
+
+- (void)scheduleRefreshLoadedApps {
+    self.refreshToken++;
+    NSInteger token = self.refreshToken;
+    NSInteger gen = self.loadGen;
+    __weak SourcesViewController *ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SourcesViewController *s = ws; if (!s || s.loadGen != gen || s.refreshToken != token) return;
+        [s refreshLoadedApps];
+    });
+}
+
+- (void)refreshLoadedApps {
+    [self.table.refreshControl endRefreshing];
+    [self rebuildMenus];
+    [self applyFilters];
+}
+
+- (void)loadSources {
+    sig_log_crash(@"L0 loadSources start");
+    self.loadGen++;
+    NSInteger gen = self.loadGen;
+    [self.apps removeAllObjects];
+    [self.sourceCounts removeAllObjects];
+    [self.sourceErrors removeAllObjects];
+    [sig_catalog_shared() removeAllObjects];
+    self.sources = [self allSources];
+    sig_log_crash([NSString stringWithFormat:@"L2 sources=%lu", (unsigned long)self.sources.count]);
+    [self rebuildMenus];
+    NSInteger pending = 0;
+    for (NSDictionary *src in self.sources)
+        if (((NSString *)src[@"file"]).length || ((NSString *)src[@"url"]).length) pending++;
+    if (!pending) { self.filtered = @[]; [self.table reloadData]; return; }
+    __block NSInteger finished = 0;
+    __block BOOL loggedDone = NO;
+    dispatch_queue_t parseQ = sig_parse_queue();
+    NSString *dir = sig_persistent_cache_dir(@"sigilo-sources");
+    __weak SourcesViewController *weakSelf = self;
+    // Initial result of a source (file, cache or network without cache).
+    void (^doneMain)(NSString *, NSArray *, NSString *) = ^(NSString *name, NSArray *parsed, NSString *errStr) {
+        SourcesViewController *s = weakSelf; if (!s || s.loadGen != gen) return;
+        [s.apps addObjectsFromArray:parsed];
+        [sig_catalog_shared() addObjectsFromArray:parsed];
+        s.sourceCounts[name] = @(parsed.count);
+        [s setSourceError:errStr forSource:name];
+        [s scheduleRefreshLoadedApps];
+        finished++;
+        if (finished >= pending && !loggedDone) {
+            loggedDone = YES;
+            sig_log_crash([NSString stringWithFormat:@"DONE %ld/%ld apps=%lu", (long)finished, (long)pending, (unsigned long)s.apps.count]);
+        }
+        [[NSNotificationCenter defaultCenter] postNotificationName:kSigCatalogChanged object:nil];
+    };
+    void (^done)(NSString *, NSArray *, NSString *) = ^(NSString *name, NSArray *parsed, NSString *errStr) {
+        if ([NSThread isMainThread]) doneMain(name, parsed, errStr);
+        else dispatch_async(dispatch_get_main_queue(), ^{ doneMain(name, parsed, errStr); });
+    };
+    // Replacement of a source already displayed from cache after network refresh.
+    void (^replaceMain)(NSString *, NSArray *, NSString *) = ^(NSString *name, NSArray *parsed, NSString *errStr) {
+        SourcesViewController *s = weakSelf; if (!s || s.loadGen != gen) return;
+        NSIndexSet *old = [s.apps indexesOfObjectsPassingTest:^BOOL(SigApp *a, NSUInteger i, BOOL *stop) {
+            return [a.sourceName isEqualToString:name];
+        }];
+        [s.apps removeObjectsAtIndexes:old];
+        [s.apps addObjectsFromArray:parsed];
+        NSMutableArray *shared = sig_catalog_shared();
+        NSIndexSet *oldShared = [shared indexesOfObjectsPassingTest:^BOOL(SigApp *a, NSUInteger i, BOOL *stop) {
+            return [a.sourceName isEqualToString:name];
+        }];
+        [shared removeObjectsAtIndexes:oldShared];
+        [shared addObjectsFromArray:parsed];
+        s.sourceCounts[name] = @(parsed.count);
+        [s setSourceError:errStr forSource:name];
+        [s scheduleRefreshLoadedApps];
+        [[NSNotificationCenter defaultCenter] postNotificationName:kSigCatalogChanged object:nil];
+    };
+    void (^replace)(NSString *, NSArray *, NSString *) = ^(NSString *name, NSArray *parsed, NSString *errStr) {
+        if ([NSThread isMainThread]) replaceMain(name, parsed, errStr);
+        else dispatch_async(dispatch_get_main_queue(), ^{ replaceMain(name, parsed, errStr); });
+    };
+    for (NSDictionary *src in self.sources) {
+        NSString *name = src[@"name"] ?: @"source";
+        NSString *file = src[@"file"];
+        if (file.length) {
+            __weak SourcesViewController *wfile = self;
+            dispatch_async(parseQ, ^{
+                SourcesViewController *s = wfile; if (!s) return;
+                NSData *body = [NSData dataWithContentsOfFile:file];
+                if (body) {
+                    NSArray *parsed = [s parseBody:body source:name];
+                    done(name, parsed, nil);
+                } else {
+                    done(name, @[], T(@"fichier illisible"));
+                }
+            });
+            continue;
+        }
+        NSString *url = src[@"url"];
+        if (!url.length) continue;
+        NSString *cf = cache_file(dir, url);
+        NSData *cached = [NSData dataWithContentsOfFile:cf];
+        // Parse disk cache off the main thread: 120k+ apps synchronously blocked
+        // launch for > 20 s (iOS watchdog -> black screen). Network stays in the
+        // serial parseQ after the cache, so cache-then-replacement order is kept.
+        if (cached.length) {
+            NSData *cdata = cached;
+            __weak SourcesViewController *wcache = self;
+            dispatch_async(parseQ, ^{
+                SourcesViewController *s = wcache; if (!s) return;
+                NSArray *parsed = [s parseBody:cdata source:name];
+                done(name, parsed, nil);
+            });
+        }
+        NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:url] cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
+        NSURLSessionDataTask *t = [NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            BOOL netOK = data.length && !err;
+            BOOL unchanged = netOK && cached.length && [data isEqualToData:cached];
+            if (unchanged) return; // already displayed from cache: no reparse or UI reload
+            if (!netOK) {
+                // Offline: the cache is already displayed, do not reload anything.
+                if (!cached.length) done(name, @[], err ? T(@"réseau") : T(@"vide"));
+                return;
+            }
+            [data writeToFile:cf atomically:YES];
+            dispatch_async(parseQ, ^{
+                NSArray *parsed = [self parseBody:data source:name];
+                if (cached.length) replace(name, parsed, nil);
+                else done(name, parsed, nil);
+            });
+        }];
+        [t resume];
+    }
+}
+
+- (NSArray<SigApp *> *)parseBody:(NSData *)body source:(NSString *)sourceName {
+    NSArray *r = sig_parse_apps(body, sourceName);
+    return r;
+}
+
+- (void)applyFilters {
+    if (!self.installedSets) self.installedSets = sig_installed_sets();
+    NSMutableArray<SigApp *> *out = [NSMutableArray array];
+    NSString *q = self.query ?: @"";
+    NSDate *cutoff = nil;
+    if (self.sortMode >= 4) {
+        double days = self.sortMode == 4 ? 1 : self.sortMode == 5 ? 3 : self.sortMode == 6 ? 7 : 30;
+        cutoff = [NSDate dateWithTimeIntervalSinceNow:-days * 86400.0];
+    }
+    for (SigApp *a in self.apps) {
+        if (cutoff && (!a.date || [a.date compare:cutoff] == NSOrderedAscending)) continue;
+        if (self.selectedSource && ![a.sourceName isEqualToString:self.selectedSource]) continue;
+        if (self.installedOnly && !sig_app_is_installed(a, self.installedSets)) continue;
+        if (q.length) {
+            if (![a.name localizedCaseInsensitiveContainsString:q] &&
+                ![a.bundleId localizedCaseInsensitiveContainsString:q] &&
+                ![a.developer localizedCaseInsensitiveContainsString:q]) continue;
+        }
+        [out addObject:a];
+    }
+    [self sortApps:out];
+    NSMutableArray<SigRow *> *rows = [NSMutableArray array];
+    NSMutableDictionary<NSString *, SigRow *> *byKey = [NSMutableDictionary dictionary];
+    for (SigApp *a in out) {
+        NSString *key = nil;
+        if (a.bundleId.length && a.sourceName.length) {
+            key = [NSString stringWithFormat:@"%@|%@|%@", a.sourceName, a.bundleId, a.version ?: @""];
+        }
+        SigRow *r = key ? byKey[key] : nil;
+        if (r) {
+            [r.apps addObject:a];
+        } else {
+            r = [[SigRow alloc] init];
+            r.apps = [NSMutableArray arrayWithObject:a];
+            [rows addObject:r];
+            if (key) byKey[key] = r;
+        }
+        if (sig_app_is_installed(a, self.installedSets)) r.installed = YES;
+    }
+    self.filtered = rows;
+    NSString *sn = self.installedOnly ? T(@"Installées") : (self.selectedSource ?: T(@"Toutes les sources"));
+    NSString *st = [NSString stringWithFormat:@"%@ · %lu", sn, (unsigned long)rows.count];
+    if (self.sourceErrors.count) st = [st stringByAppendingFormat:@" · %@", [self.sourceErrors componentsJoinedByString:@", "]];
+    self.sectionLabel.text = [st uppercaseStringWithLocale:NSLocale.currentLocale];
+    [self.table reloadData];
+}
+
+- (void)sortApps:(NSMutableArray<SigApp *> *)out {
+    if (self.sortMode >= 2) {
+        BOOL asc = self.sortMode == 3;
+        [out sortUsingComparator:^NSComparisonResult(SigApp *a, SigApp *b) {
+            if (!a.date && !b.date) return [a.name localizedCaseInsensitiveCompare:b.name];
+            if (!a.date) return NSOrderedDescending;
+            if (!b.date) return NSOrderedAscending;
+            NSComparisonResult c = [a.date compare:b.date];
+            if (c == NSOrderedSame) return [a.name localizedCaseInsensitiveCompare:b.name];
+            if (asc) return c;
+            return c == NSOrderedAscending ? NSOrderedDescending : NSOrderedAscending;
+        }];
+    } else {
+        BOOL desc = self.sortMode == 1;
+        [out sortUsingComparator:^NSComparisonResult(SigApp *a, SigApp *b) {
+            NSComparisonResult c = [a.name localizedCaseInsensitiveCompare:b.name];
+            return desc ? (c == NSOrderedAscending ? NSOrderedDescending : c == NSOrderedDescending ? NSOrderedAscending : c) : c;
+        }];
+    }
+}
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.filtered.count; }
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    static NSString *cid = @"appstore";
+    SigAppCell *c = [tv dequeueReusableCellWithIdentifier:cid];
+    if (!c) c = [[SigAppCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cid];
+    SigRow *row = self.filtered[(NSUInteger)ip.row];
+    SigApp *a = row.first;
+    c.nameLabel.text = a.name;
+    NSMutableArray *sub = [NSMutableArray array];
+    if (a.sourceName.length) [sub addObject:a.sourceName];
+    if (a.version.length) [sub addObject:a.version];
+    if (a.developer.length) [sub addObject:a.developer];
+    c.subLabel.text = [sub componentsJoinedByString:@" · "];
+    if (row.installed) {
+        c.pill.hidden = NO;
+        c.pill.text = T(@"Installé ✓");
+        c.pill.textColor = UIColor.whiteColor;
+        c.pill.backgroundColor = UIColor.systemGreenColor;
+    } else if (row.apps.count > 1) {
+        c.pill.hidden = NO;
+        c.pill.text = [NSString stringWithFormat:T(@"%lu variantes"), (unsigned long)row.apps.count];
+        c.pill.textColor = sig_pill_text_color();
+        c.pill.backgroundColor = sig_pill_bg_color();
+    } else if (a.version.length) {
+        c.pill.hidden = NO;
+        c.pill.text = [@"v" stringByAppendingString:a.version];
+        c.pill.textColor = sig_pill_text_color();
+        c.pill.backgroundColor = sig_pill_bg_color();
+    } else {
+        c.pill.hidden = YES;
+        c.pill.text = nil;
+        c.pill.textColor = sig_pill_text_color();
+        c.pill.backgroundColor = sig_pill_bg_color();
+    }
+    [c setNeedsLayout];
+    c.icon.image = [SigIconLoader tile:nil size:48 symbol:@"square.grid.2x2"];
+    if (a.iconURL.length) {
+        UIImage *hit = [SigIconLoader cached:a.iconURL];
+        if (hit) c.icon.image = [SigIconLoader tile:hit size:48 symbol:nil];
+        else {
+            NSString *url = a.iconURL;
+            __weak SigAppCell *wc = c;
+            [SigIconLoader load:url completion:^(UIImage *img) {
+                if (!img) return;
+                NSIndexPath *cur = [tv indexPathForCell:wc];
+                if (cur && self.filtered[(NSUInteger)cur.row].first == a) wc.icon.image = [SigIconLoader tile:img size:48 symbol:nil];
+            }];
+        }
+    }
+    return c;
+}
+
+- (void)downloadApp:(SigApp *)a {
+    if (!a.downloadURL.length) { sig_alert(self, T(@"Erreur"), T(@"Pas de lien de téléchargement")); return; }
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:T(@"Téléchargement") message:a.name preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:wait animated:YES completion:nil];
+    NSString *dest = [sig_docs(@"Importes") stringByAppendingPathComponent:[sig_safe(a.name) stringByAppendingString:@".ipa"]];
+    sig_run_download(a.downloadURL, dest, ^(NSString *errMsg, NSString *saved) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [wait dismissViewControllerAnimated:YES completion:^{
+                if (errMsg) { sig_alert(self, T(@"Erreur"), errMsg); return; }
+                sig_notify_files();
+                UIAlertController *ok = [UIAlertController alertControllerWithTitle:T(@"IPA téléchargée") message:saved.lastPathComponent preferredStyle:UIAlertControllerStyleAlert];
+                [ok addAction:[UIAlertAction actionWithTitle:T(@"Voir les fichiers") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ self.tabBarController.selectedIndex = 2; }]];
+                [ok addAction:[UIAlertAction actionWithTitle:T(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+                [self presentViewController:ok animated:YES completion:nil];
+            }];
+        });
+    });
+}
+
+- (void)showAppActions:(SigApp *)a sourceView:(UIView *)tv rect:(CGRect)rect {
+    NSMutableString *msg = [NSMutableString stringWithFormat:T(@"%@ (%@)\nVersion %@\nSource: %@\n"), a.name, a.developer, a.version, a.sourceName];
+    if (a.date) {
+        NSDateFormatter *df = [[NSDateFormatter alloc] init];
+        df.dateStyle = NSDateFormatterMediumStyle; df.timeStyle = NSDateFormatterNoStyle;
+        [msg appendFormat:T(@"Date : %@\n"), [df stringFromDate:a.date]];
+    }
+    [msg appendFormat:@"\n%@", a.downloadURL];
+    UIAlertController *al = [UIAlertController alertControllerWithTitle:a.bundleId message:msg preferredStyle:UIAlertControllerStyleActionSheet];
+    [al addAction:[UIAlertAction actionWithTitle:T(@"Télécharger l'IPA") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self downloadApp:a]; }]];
+    [al addAction:[UIAlertAction actionWithTitle:T(@"Copier le lien") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ UIPasteboard.generalPasteboard.string = a.downloadURL; }]];
+    [al addAction:[UIAlertAction actionWithTitle:T(@"Fermer") style:UIAlertActionStyleCancel handler:nil]];
+    al.popoverPresentationController.sourceView = tv;
+    al.popoverPresentationController.sourceRect = rect;
+    [self presentViewController:al animated:YES completion:nil];
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    SigRow *row = self.filtered[(NSUInteger)ip.row];
+    CGRect rect = [tv rectForRowAtIndexPath:ip];
+    if (row.apps.count > 1) {
+        SigApp *first = row.first;
+        NSString *title = [NSString stringWithFormat:T(@"%lu variantes"), (unsigned long)row.apps.count];
+        NSString *sub = [NSString stringWithFormat:@"%@%@%@", first.sourceName ?: @"", first.version.length ? @" · " : @"", first.version ?: @""];
+        UIAlertController *al = [UIAlertController alertControllerWithTitle:title message:sub preferredStyle:UIAlertControllerStyleActionSheet];
+        for (SigApp *v in row.apps) {
+            [al addAction:[UIAlertAction actionWithTitle:v.name style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self showAppActions:v sourceView:tv rect:rect]; }]];
+        }
+        [al addAction:[UIAlertAction actionWithTitle:T(@"Fermer") style:UIAlertActionStyleCancel handler:nil]];
+        al.popoverPresentationController.sourceView = tv;
+        al.popoverPresentationController.sourceRect = rect;
+        [self presentViewController:al animated:YES completion:nil];
+        return;
+    }
+    [self showAppActions:row.first sourceView:tv rect:rect];
+}
+
+@end
+
+#pragma mark - Files
+
+@interface FilesViewController : UIViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate, UISearchResultsUpdating>
+@property (strong, nonatomic) UITableView *table;
+@property (strong, nonatomic) NSArray<NSString *> *imported;
+@property (strong, nonatomic) NSArray<NSString *> *signedApps;
+@property (strong, nonatomic) NSArray<NSString *> *tweaks;
+@property (strong, nonatomic) NSMutableArray<NSString *> *selectedPaths;
+@property (strong, nonatomic) UISearchController *searchController;
+@property (nonatomic, copy) NSString *query;
+@property (strong, nonatomic) UIBarButtonItem *editItem;
+@property (strong, nonatomic) UIBarButtonItem *importItem;
+@property (strong, nonatomic) UIBarButtonItem *deleteItem;
+@end
+
+@implementation FilesViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = T(@"Fichiers");
+    sig_apply_bg(self);
+    self.table = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
+    self.table.backgroundColor = UIColor.clearColor;
+    self.table.dataSource = self; self.table.delegate = self;
+    self.table.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.table.rowHeight = 74;
+    self.table.estimatedRowHeight = 74;
+    self.table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    [self.view addSubview:self.table];
+    self.table.allowsMultipleSelectionDuringEditing = YES;
+    self.selectedPaths = [NSMutableArray array];
+    self.query = @"";
+    self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
+    self.searchController.searchResultsUpdater = self;
+    self.searchController.obscuresBackgroundDuringPresentation = NO;
+    self.searchController.searchBar.placeholder = T(@"Rechercher un fichier");
+    self.navigationItem.searchController = self.searchController;
+    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.definesPresentationContext = YES;
+    self.importItem = sig_bar_icon(@"plus", self, @selector(importTapped));
+    self.editItem = [[UIBarButtonItem alloc] initWithTitle:T(@"Sélectionner") style:UIBarButtonItemStylePlain target:self action:@selector(toggleEdit)];
+    [self.editItem setTitleTextAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold], NSForegroundColorAttributeName: UIColor.labelColor} forState:UIControlStateNormal];
+    self.navigationItem.leftBarButtonItem = self.editItem;
+    self.navigationItem.rightBarButtonItem = self.importItem;
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(reloadFiles) name:@"SigFilesChanged" object:nil];
+}
+
+- (void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self]; }
+
+- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self reloadFiles]; }
+
+- (NSArray<NSString *> *)filesIn:(NSString *)sub {
+    NSString *d = sig_docs(sub);
+    NSArray *all = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:d error:nil] ?: @[];
+    return [all sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+}
+
+- (void)reloadFiles {
+    self.imported = [self filesIn:@"Importes"];
+    self.signedApps = [self filesIn:@"Signes"];
+    self.tweaks = [self filesIn:@"Tweaks"];
+    if (self.table.isEditing) { [self.selectedPaths removeAllObjects]; [self.table reloadData]; [self updateDeleteItem]; return; }
+    [self.table reloadData];
+}
+
+- (NSString *)pathForIndexPath:(NSIndexPath *)ip {
+    NSArray<NSString *> *list = [self listForSection:ip.section];
+    if (ip.row >= (NSInteger)list.count) return nil;
+    NSString *sub = ip.section == 0 ? @"Importes" : ip.section == 1 ? @"Signes" : @"Tweaks";
+    return [sig_docs(sub) stringByAppendingPathComponent:list[(NSUInteger)ip.row]];
+}
+
+- (void)toggleEdit {
+    BOOL editing = !self.table.isEditing;
+    [self.table setEditing:editing animated:YES];
+    [self.selectedPaths removeAllObjects];
+    self.editItem.title = editing ? T(@"Annuler") : T(@"Sélectionner");
+    if (editing) {
+        self.deleteItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemTrash target:self action:@selector(deleteSelected)];
+        self.deleteItem.tintColor = UIColor.systemRedColor;
+        self.deleteItem.enabled = NO;
+        self.navigationItem.rightBarButtonItems = @[self.importItem, self.deleteItem];
+    } else {
+        self.navigationItem.rightBarButtonItems = @[self.importItem];
+        self.deleteItem = nil;
+    }
+    [self.table reloadData];
+}
+
+- (void)updateDeleteItem {
+    NSUInteger n = self.selectedPaths.count;
+    self.deleteItem.enabled = n > 0;
+    self.deleteItem.title = n ? [NSString stringWithFormat:T(@"Supprimer (%lu)"), (unsigned long)n] : nil;
+}
+
+- (void)deleteSelected {
+    NSUInteger n = self.selectedPaths.count;
+    if (!n) return;
+    UIAlertController *c = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:T(@"Supprimer %lu fichier(s) ?"), (unsigned long)n] message:T(@"Suppression définitive.") preferredStyle:UIAlertControllerStyleAlert];
+    [c addAction:[UIAlertAction actionWithTitle:T(@"Supprimer") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){
+        NSFileManager *fm = [NSFileManager defaultManager];
+        for (NSString *p in [self.selectedPaths copy]) [fm removeItemAtPath:p error:nil];
+        [self.selectedPaths removeAllObjects];
+        sig_notify_files();
+        [self toggleEdit];
+    }]];
+    [c addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:c animated:YES completion:nil];
+}
+
+- (void)importTapped {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Importer") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"IPA (.ipa)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self pickTypes:@[@"ipa"] ]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Tweak (.dylib)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self pickTypes:@[@"dylib"] ]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItem;
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)pickTypes:(NSArray<NSString *> *)exts {
+    NSMutableArray<UTType *> *types = [NSMutableArray array];
+    for (NSString *e in exts) {
+        UTType *t = [UTType typeWithFilenameExtension:e];
+        if (t) [types addObject:t];
+    }
+    if (!types.count) [types addObject:UTTypeData];
+    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
+    p.delegate = self; p.allowsMultipleSelection = YES;
+    [self presentViewController:p animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSMutableArray<NSString *> *rejected = [NSMutableArray array];
+    for (NSURL *u in urls) {
+        NSString *ext = u.pathExtension.lowercaseString;
+        NSString *sub = nil;
+        if ([ext isEqualToString:@"ipa"]) sub = @"Importes";
+        else if ([ext isEqualToString:@"dylib"]) sub = @"Tweaks";
+        if (!sub) { [rejected addObject:u.lastPathComponent]; continue; }
+        NSString *dst = [sig_docs(sub) stringByAppendingPathComponent:sig_safe(u.lastPathComponent)];
+        [[NSFileManager defaultManager] removeItemAtPath:dst error:nil];
+        NSError *err = nil;
+        if (![[NSFileManager defaultManager] copyItemAtPath:u.path toPath:dst error:&err]) {
+            sig_alert(self, T(@"Import échoué"), [NSString stringWithFormat:@"%@: %@", u.lastPathComponent, err.localizedDescription]);
+        }
+    }
+    if (rejected.count) sig_alert(self, T(@"Ignoré"), [rejected componentsJoinedByString:@", "]);
+    sig_notify_files();
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
+    return s == 0 ? [NSString stringWithFormat:T(@"Importés (%lu)"), (unsigned long)self.imported.count]
+         : s == 1 ? [NSString stringWithFormat:T(@"Signés (%lu)"), (unsigned long)self.signedApps.count]
+         : [NSString stringWithFormat:T(@"Tweaks (%lu)"), (unsigned long)self.tweaks.count];
+}
+- (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
+    NSString *q = searchController.searchBar.text ?: @"";
+    q = [q stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    if ([q isEqualToString:self.query]) return;
+    self.query = q;
+    [self.table reloadData];
+}
+- (NSArray<NSString *> *)listForSection:(NSInteger)s {
+    NSArray<NSString *> *all = s == 0 ? self.imported : s == 1 ? self.signedApps : self.tweaks;
+    if (!self.query.length) return all;
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSString *n in all) if ([n.lowercaseString containsString:self.query]) [out addObject:n];
+    return out;
+}
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
+    NSInteger n = (NSInteger)[self listForSection:s].count;
+    return n ? n : 1;
+}
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    static NSString *cid = @"file";
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:cid];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+    NSArray<NSString *> *list = [self listForSection:ip.section];
+    if (!list.count) {
+        c.textLabel.text = self.query.length ? T(@"Aucun résultat") : (ip.section == 0 ? T(@"Aucune IPA importée") : ip.section == 1 ? T(@"Aucune IPA signée") : T(@"Aucun tweak"));
+        c.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+        c.textLabel.textColor = UIColor.secondaryLabelColor;
+        c.detailTextLabel.text = nil; c.accessoryType = UITableViewCellAccessoryNone; c.imageView.image = nil;
+        c.backgroundColor = UIColor.clearColor;
+        return c;
+    }
+    NSString *name = list[(NSUInteger)ip.row];
+    sig_style_cell(c);
+    c.textLabel.textColor = UIColor.labelColor;
+    c.textLabel.text = name;
+    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    NSString *sub = ip.section == 0 ? @"Importes" : ip.section == 1 ? @"Signes" : @"Tweaks";
+    NSString *path = [sig_docs(sub) stringByAppendingPathComponent:name];
+    unsigned long long sz = [[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] fileSize];
+    c.detailTextLabel.text = (sz >= 1024ULL * 1024ULL) ? [NSString stringWithFormat:T(@"%.1f Mo"), (double)sz / (1024.0 * 1024.0)] : (sz >= 1024ULL ? [NSString stringWithFormat:T(@"%.0f Ko"), (double)sz / 1024.0] : [NSString stringWithFormat:T(@"%llu o"), sz]);
+    c.imageView.image = [SigIconLoader tile:nil size:48 symbol:ip.section == 2 ? @"wrench.and.screwdriver" : @"doc.zipper"];
+    c.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    c.imageView.layer.cornerRadius = 12; c.imageView.layer.cornerCurve = kCACornerCurveContinuous; c.imageView.clipsToBounds = YES;
+    return c;
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    if (tv.isEditing) {
+        NSString *p = [self pathForIndexPath:ip];
+        if (!p) { [tv deselectRowAtIndexPath:ip animated:NO]; return; }
+        if (![self.selectedPaths containsObject:p]) [self.selectedPaths addObject:p];
+        [self updateDeleteItem];
+        return;
+    }
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    NSArray<NSString *> *list = [self listForSection:ip.section];
+    if (ip.row >= (NSInteger)list.count) return;
+    NSString *name = list[(NSUInteger)ip.row];
+    NSString *sub = ip.section == 0 ? @"Importes" : ip.section == 1 ? @"Signes" : @"Tweaks";
+    NSString *path = [sig_docs(sub) stringByAppendingPathComponent:name];
+    if (ip.section == 0) {
+        [self signAndInstall:path];
+    } else if (ip.section == 1) {
+        [self startInstall:path];
+    } else {
+        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+        [self reloadFiles];
+    }
+}
+
+- (void)tableView:(UITableView *)tv didDeselectRowAtIndexPath:(NSIndexPath *)ip {
+    if (!tv.isEditing) return;
+    NSString *p = [self pathForIndexPath:ip];
+    if (p) [self.selectedPaths removeObject:p];
+    [self updateDeleteItem];
+}
+
+- (void)signAndInstall:(NSString *)path { [SigInstaller signAndInstall:path from:self]; }
+
+- (void)startInstall:(NSString *)ipaPath { [SigInstaller install:ipaPath from:self dismiss:nil]; }
+
+- (void)startInstall:(NSString *)ipaPath dismiss:(UIAlertController *)wait { [SigInstaller install:ipaPath from:self dismiss:wait]; }
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tv trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
+    NSArray<NSString *> *list = [self listForSection:ip.section];
+    if (ip.row >= (NSInteger)list.count) return nil;
+    NSString *name = list[(NSUInteger)ip.row];
+    NSString *sub = ip.section == 0 ? @"Importes" : ip.section == 1 ? @"Signes" : @"Tweaks";
+    NSString *path = [sig_docs(sub) stringByAppendingPathComponent:name];
+    UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:T(@"Supprimer") handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+        [[NSFileManager defaultManager] removeItemAtPath:path error:nil]; [self reloadFiles]; done(YES);
+    }];
+    if (ip.section == 2) return [UISwipeActionsConfiguration configurationWithActions:@[del]];
+    UIContextualAction *share = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:T(@"Partager") handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+        [self sharePath:path]; done(YES);
+    }];
+    share.backgroundColor = UIColor.systemBlueColor;
+    if (ip.section == 0 || ip.section == 1) {
+        UIContextualAction *opts = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:(ip.section == 1 ? T(@"Re-signer") : T(@"Options")) handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+            [self presentSignFlow:path]; done(YES);
+        }];
+        opts.backgroundColor = UIColor.systemOrangeColor;
+        return [UISwipeActionsConfiguration configurationWithActions:@[del, share, opts]];
+    }
+    return [UISwipeActionsConfiguration configurationWithActions:@[del, share]];
+}
+
+- (void)sharePath:(NSString *)path {
+    UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
+    av.popoverPresentationController.sourceView = self.view;
+    [self presentViewController:av animated:YES completion:nil];
+}
+
+- (void)presentSignFlow:(NSString *)path {
+    NSMutableArray *certs = sig_certs_load();
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Modifier l'app") message:T(@"Vide = garder la valeur d'origine") preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *t){ t.placeholder = T(@"Nom de l'app"); }];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *t){ t.placeholder = T(@"Bundle ID"); t.autocapitalizationType = UITextAutocapitalizationTypeNone; }];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *t){ t.placeholder = T(@"Version"); t.autocapitalizationType = UITextAutocapitalizationTypeNone; }];
+    __weak UIAlertController *wa = a;
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Signer ad-hoc") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+        [self askTweaksThenSign:path name:wa.textFields[0].text bundle:wa.textFields[1].text version:wa.textFields[2].text cert:nil];
+    }]];
+    for (NSDictionary *c in certs) {
+        NSString *title = [NSString stringWithFormat:T(@"Signer : %@"), c[@"name"] ?: @"cert"];
+        [a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+            [self askTweaksThenSign:path name:wa.textFields[0].text bundle:wa.textFields[1].text version:wa.textFields[2].text cert:c];
+        }]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)askTweaksThenSign:(NSString *)path name:(NSString *)name bundle:(NSString *)bundle version:(NSString *)version cert:(NSDictionary *)cert {
+    NSArray *tw = [self filesIn:@"Tweaks"];
+    long dylibs = 0;
+    for (NSString *f in tw) if ([f.pathExtension.lowercaseString isEqualToString:@"dylib"]) dylibs++;
+    void (^go)(BOOL) = ^(BOOL doInject) {
+        UIAlertController *wait = [UIAlertController alertControllerWithTitle:T(@"Signature") message:T(@"En cours…") preferredStyle:UIAlertControllerStyleAlert];
+        [self presentViewController:wait animated:YES completion:nil];
+        [SigSigner signIPA:path name:name bundle:bundle version:version minOS:nil cert:cert injectTweaks:doInject completion:^(NSString *out, NSString *err) {
+            [wait dismissViewControllerAnimated:YES completion:^{
+                if (err) { sig_alert(self, T(@"Échec signature"), err); return; }
+                [self startInstall:out];
+            }];
+        }];
+    };
+    if (dylibs > 0) {
+        UIAlertController *q = [UIAlertController alertControllerWithTitle:@"Tweaks" message:[NSString stringWithFormat:T(@"Injecter %ld dylib(s) ?"), dylibs] preferredStyle:UIAlertControllerStyleActionSheet];
+        [q addAction:[UIAlertAction actionWithTitle:T(@"Oui, injecter") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ go(YES); }]];
+        [q addAction:[UIAlertAction actionWithTitle:T(@"Non") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ go(NO); }]];
+        [q addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+        q.popoverPresentationController.sourceView = self.view;
+        [self presentViewController:q animated:YES completion:nil];
+    } else {
+        go(NO);
+    }
+}
+@end
+
+#pragma mark - Updates
+
+@interface SigUpdateItem : NSObject
+@property (nonatomic, strong) SigApp *app;
+@property (nonatomic, copy) NSString *name, *bundleId, *installedVersion, *iconURL;
+@property (nonatomic) BOOL updateAvailable;
+@property (nonatomic) BOOL trackedOnly;
+@property (nonatomic) BOOL alternative;
+@property (strong, nonatomic) NSArray<SigApp *> *alternatives;
+@end
+@implementation SigUpdateItem
+@end
+
+@interface SigUpdateCell : UITableViewCell
+@property (strong, nonatomic) UIView *card;
+@property (strong, nonatomic) UIImageView *icon;
+@property (strong, nonatomic) UILabel *nameLabel;
+@property (strong, nonatomic) UILabel *subLabel;
+@property (strong, nonatomic) UIButton *actionBtn;
+@property (nonatomic, copy) void (^onAction)(void);
+@end
+@implementation SigUpdateCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (self) {
+        self.backgroundColor = UIColor.clearColor;
+        self.contentView.backgroundColor = UIColor.clearColor;
+        self.selectionStyle = UITableViewCellSelectionStyleDefault;
+        _card = [[UIView alloc] init];
+        _card.backgroundColor = sig_page_card_color();
+        _card.layer.cornerRadius = 19;
+        _card.layer.cornerCurve = kCACornerCurveContinuous;
+        [self.contentView addSubview:_card];
+        _icon = [[UIImageView alloc] init];
+        _icon.contentMode = UIViewContentModeScaleAspectFit;
+        _icon.layer.cornerRadius = 12;
+        _icon.layer.cornerCurve = kCACornerCurveContinuous;
+        _icon.clipsToBounds = YES;
+        [_card addSubview:_icon];
+        _nameLabel = [[UILabel alloc] init];
+        _nameLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold];
+        _nameLabel.textColor = UIColor.labelColor;
+        _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_card addSubview:_nameLabel];
+        _subLabel = [[UILabel alloc] init];
+        _subLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+        _subLabel.textColor = UIColor.secondaryLabelColor;
+        _subLabel.numberOfLines = 2;
+        _subLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_card addSubview:_subLabel];
+        _actionBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_actionBtn addTarget:self action:@selector(btnTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_card addSubview:_actionBtn];
+    }
+    return self;
+}
+- (void)btnTapped { if (self.onAction) self.onAction(); }
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.contentView.bounds;
+    self.card.frame = CGRectMake(0, 3, b.size.width, b.size.height - 6);
+    CGFloat cw = self.card.bounds.size.width;
+    CGFloat ch = self.card.bounds.size.height;
+    self.icon.frame = CGRectMake(12, (ch - 48) / 2.0, 48, 48);
+    CGFloat bw = 0;
+    if (!self.actionBtn.hidden) {
+        [self.actionBtn sizeToFit];
+        bw = MIN(self.actionBtn.bounds.size.width, 130);
+        self.actionBtn.frame = CGRectMake(cw - 12 - bw, 10, bw, 30);
+    }
+    CGFloat tw = cw - 72 - 12 - (bw > 0 ? bw + 8 : 0);
+    self.nameLabel.frame = CGRectMake(72, 9, MAX(tw, 40), 20);
+    self.subLabel.frame = CGRectMake(72, 42, cw - 72 - 12, ch - 42 - 5);
+}
+@end
+
+@interface UpdateViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (strong, nonatomic) UITableView *table;
+@property (strong, nonatomic) NSArray<SigUpdateItem *> *updates;
+@property (strong, nonatomic) NSArray<SigUpdateItem *> *current;
+@property (strong, nonatomic) NSArray<SigUpdateItem *> *unknown;
+@property (strong, nonatomic) NSMutableArray<SigApp *> *catalog;
+@property (nonatomic) NSInteger loadGen;
+@property (nonatomic) NSInteger catalogToken;
+@property (nonatomic) BOOL catalogDirty;
+@property (nonatomic) BOOL loading;
+@property (strong, nonatomic) NSString *sourceStatus;
+@property (strong, nonatomic) NSString *detectStatus;
+@property (strong, nonatomic) NSArray<SigUpdateItem *> *batchItems;
+@property (nonatomic) NSInteger batchIndex;
+@property (nonatomic) BOOL batchRunning;
+@property (nonatomic) BOOL batchWaitingOpen;
+@property (nonatomic) NSInteger batchTicks;
+@property (strong, nonatomic) NSTimer *batchTimer;
+@property (strong, nonatomic) NSMutableDictionary<NSString *, NSString *> *prefetched;
+@property (strong, nonatomic) NSMutableDictionary<NSString *, NSString *> *prefetchErrors;
+@property (strong, nonatomic) NSMutableDictionary<NSString *, NSMutableArray *> *prefetchWaiters;
+@property (nonatomic) NSInteger prefetchGen;
+@property (nonatomic) NSInteger prefetchActive;
+@property (nonatomic) NSInteger prefetchNext;
+@end
+
+@implementation UpdateViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = T(@"Mises à jour");
+    sig_apply_bg(self);
+    self.updates = @[]; self.current = @[]; self.unknown = @[];
+    self.catalog = [NSMutableArray array];
+    self.navigationItem.rightBarButtonItem = sig_bar_icon(@"arrow.clockwise", self, @selector(refreshNow));
+    self.table = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
+    self.table.backgroundColor = UIColor.clearColor;
+    self.table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.table.rowHeight = 96;
+    self.table.estimatedRowHeight = 96;
+    self.table.dataSource = self; self.table.delegate = self;
+    self.table.translatesAutoresizingMaskIntoConstraints = NO;
+    self.table.refreshControl = [[UIRefreshControl alloc] init];
+    [self.table.refreshControl addTarget:self action:@selector(refreshNow) forControlEvents:UIControlEventValueChanged];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(catalogChanged:) name:kSigCatalogChanged object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(otaOpened:) name:@"sigilo_ota_opened" object:nil];
+    [self.view addSubview:self.table];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.table.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.table.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [self.table.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.table.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+    ]];
+    [self reload];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    self.catalogDirty = NO;
+    [self.catalog setArray:sig_catalog_shared()];
+    [self rebuildItems];
+}
+
+- (void)updateHeader {
+    NSMutableString *txt = [NSMutableString string];
+    NSUInteger total = self.updates.count + self.current.count + self.unknown.count;
+    if (self.loading) [txt appendString:T(@"Chargement des sources…")];
+    else {
+        [txt appendFormat:T(@"%lu app(s) installée(s) • %lu mise(s) à jour"), (unsigned long)total, (unsigned long)self.updates.count];
+        if (!total && self.detectStatus.length) [txt appendFormat:@" • %@", self.detectStatus];
+        if (self.sourceStatus.length) [txt appendFormat:@"\n%@", self.sourceStatus];
+    }
+    NSUInteger eligible = 0;
+    for (SigUpdateItem *it in self.updates)
+        if (it.app && it.app.downloadURL.length && !it.alternative) eligible++;
+    BOOL showBatch = eligible > 0 && !self.loading && !self.batchRunning;
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat baseH = txt.length > 70 ? 64 : 46;
+    CGFloat cardH = baseH + (showBatch ? 50 : 0);
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, cardH + 20)];
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(16, 6, w - 32, cardH)];
+    card.backgroundColor = sig_card_color();
+    card.layer.cornerRadius = 18;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.borderWidth = 0.8;
+    card.layer.borderColor = sig_stroke_color().CGColor;
+    card.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(14, 8, w - 32 - 28, baseH - 16)];
+    l.text = txt; l.numberOfLines = 0;
+    l.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    l.textColor = UIColor.secondaryLabelColor;
+    l.textAlignment = NSTextAlignmentCenter;
+    l.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [card addSubview:l];
+    if (showBatch) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButtonConfiguration *bc = [UIButtonConfiguration filledButtonConfiguration];
+        bc.title = [NSString stringWithFormat:T(@"Mettre à jour tout (%lu)"), (unsigned long)eligible];
+        bc.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+        bc.baseBackgroundColor = UIColor.systemBlueColor;
+        bc.baseForegroundColor = UIColor.whiteColor;
+        bc.contentInsets = NSDirectionalEdgeInsetsMake(8, 14, 8, 14);
+        bc.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attr) {
+            NSMutableDictionary *d = [attr mutableCopy];
+            d[NSFontAttributeName] = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+            return d;
+        };
+        b.configuration = bc;
+        b.frame = CGRectMake(14, baseH - 4, w - 32 - 28, 38);
+        b.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [b addTarget:self action:@selector(batchTapped) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:b];
+    }
+    [header addSubview:card];
+    self.table.tableHeaderView = header;
+}
+
+- (void)catalogChanged:(NSNotification *)n {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self catalogChanged:nil]; });
+        return;
+    }
+    [self.catalog setArray:sig_catalog_shared()];
+    [self scheduleRebuild];
+}
+
+- (void)scheduleRebuild {
+    // Sources arrive in bursts (75 notifications): a single rebuild after the burst,
+    // and nothing while the tab is not visible (avoids the iOS watchdog).
+    self.catalogToken++;
+    NSInteger token = self.catalogToken;
+    __weak UpdateViewController *ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UpdateViewController *s = ws; if (!s || s.catalogToken != token) return;
+        s.catalogDirty = NO;
+        [s.catalog setArray:sig_catalog_shared()];
+        [s rebuildItems];
+    });
+}
+
+- (void)refreshNow {
+    sig_installed_invalidate();
+    [self reload];
+}
+
+- (void)reload {
+    // No source re-downloaded here anymore: we read the catalog already loaded by Sources.
+    [self.table.refreshControl endRefreshing];
+    self.loadGen++;
+    self.loading = NO;
+    self.sourceStatus = nil;
+    [self.catalog setArray:sig_catalog_shared()];
+    [self rebuildItems];
+}
+
+- (void)rebuildItems {
+    NSString *diag = nil;
+    NSArray<NSDictionary *> *installed = sig_installed_apps(&diag);
+    self.detectStatus = diag;
+    // Merge auto detection + tracked apps (added on install through Sigilo)
+    NSMutableArray<NSDictionary *> *allInst = [installed mutableCopy];
+    NSMutableDictionary<NSString *, NSNumber *> *pos = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < allInst.count; i++) {
+        NSString *b = [allInst[i][@"bundleId"] lowercaseString];
+        if (b.length) pos[b] = @(i);
+    }
+    for (NSDictionary *tr in sig_tracked_all().allValues) {
+        NSString *bid = tr[@"bundleId"];
+        if (!bid.length) continue;
+        NSNumber *pi = pos[bid.lowercaseString];
+        if (pi) {
+            // Info from installing through Sigilo (exact mod name/version) takes precedence over detection.
+            NSMutableDictionary *m = [allInst[pi.unsignedIntegerValue] mutableCopy];
+            if ([tr[@"name"] length]) m[@"name"] = tr[@"name"];
+            if ([tr[@"version"] length]) m[@"version"] = tr[@"version"];
+            if ([tr[@"iconURL"] length]) m[@"iconURL"] = tr[@"iconURL"];
+            if ([tr[@"sourceName"] length]) m[@"sourceName"] = tr[@"sourceName"];
+            allInst[pi.unsignedIntegerValue] = m;
+        } else {
+            pos[bid.lowercaseString] = @(allInst.count);
+            [allInst addObject:@{@"name": tr[@"name"] ?: bid, @"bundleId": bid,
+                                 @"version": tr[@"version"] ?: @"", @"iconURL": tr[@"iconURL"] ?: @"",
+                                 @"sourceName": tr[@"sourceName"] ?: @"", @"tracked": @YES}];
+        }
+    }
+    // Filter out old apps replaced by an update (bundle id renamed at signing):
+    // if the new bundle is present, the old one must no longer appear as "to update".
+    NSDictionary *replaced = sig_replaced_all();
+    if (replaced.count) {
+        NSMutableSet<NSString *> *present = [NSMutableSet set];
+        for (NSDictionary *a in allInst) { NSString *b = [a[@"bundleId"] lowercaseString]; if (b.length) [present addObject:b]; }
+        NSMutableDictionary<NSString *, NSDictionary *> *byBid = [NSMutableDictionary dictionary];
+        for (NSDictionary *a in allInst) { NSString *b = [a[@"bundleId"] lowercaseString]; if (b.length) byBid[b] = a; }
+        NSMutableArray<NSDictionary *> *kept = [NSMutableArray arrayWithCapacity:allInst.count];
+        for (NSDictionary *a in allInst) {
+            NSString *b = [a[@"bundleId"] lowercaseString] ?: @"";
+            NSString *nb = replaced[b];
+            if (nb.length && [present containsObject:nb]) {
+                NSDictionary *na = byBid[nb];
+                NSString *av = a[@"version"] ?: @"", *nv = na[@"version"] ?: @"";
+                // Hide the old one only if the new bundle is much more recent (corrupted mapping ignored).
+                if (!av.length || !nv.length || sig_ver_cmp(nv, av) == NSOrderedAscending || sig_ver_cmp(nv, av) == NSOrderedSame) continue;
+            }
+            [kept addObject:a];
+        }
+        allInst = kept;
+    }
+    // Same mod (base|variant) tracked under two bundle ids after a signed update (composite versions
+    // like Discord 361.0_0.49.1 / 0.55.0): keep only the most recent installed version.
+    NSMutableDictionary<NSString *, NSDictionary *> *bestMod = [NSMutableDictionary dictionary];
+    for (NSDictionary *a in allInst) {
+        NSString *ver = a[@"version"] ?: @"";
+        if (![ver rangeOfString:@"_"].location) continue;
+        NSString *ab = nil, *av = nil, *avv = nil, *acv = nil;
+        sig_src_parts(a[@"name"] ?: @"", &ab, &av, &avv, &acv);
+        if (!ab.length) continue;
+        NSString *key = [NSString stringWithFormat:@"%@|%@", ab, av ?: @""];
+        NSDictionary *prev = bestMod[key];
+        if (!prev || sig_ver_cmp(ver, prev[@"version"] ?: @"") == NSOrderedDescending) bestMod[key] = a;
+    }
+    if (bestMod.count) {
+        NSMutableArray<NSDictionary *> *uniq = [NSMutableArray arrayWithCapacity:allInst.count];
+        for (NSDictionary *a in allInst) {
+            NSString *ver = a[@"version"] ?: @"";
+            if (![ver rangeOfString:@"_"].location) { [uniq addObject:a]; continue; }
+            NSString *ab = nil, *av = nil, *avv = nil, *acv = nil;
+            sig_src_parts(a[@"name"] ?: @"", &ab, &av, &avv, &acv);
+            if (!ab.length) { [uniq addObject:a]; continue; }
+            NSString *key = [NSString stringWithFormat:@"%@|%@", ab, av ?: @""];
+            if (bestMod[key] == a) [uniq addObject:a];
+        }
+        allInst = uniq;
+    }
+    // Versions already installed per base+variant: if another app of the same name is already at the
+    // candidate version, the old entry (old bundle id) is a duplicate already updated.
+    NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *versByBase = [NSMutableDictionary dictionary];
+    for (NSDictionary *a in allInst) {
+        NSString *ab = nil, *av = nil, *avv = nil, *acv = nil;
+        sig_src_parts(a[@"name"] ?: @"", &ab, &av, &avv, &acv);
+        NSString *ak = [NSString stringWithFormat:@"%@|%@", ab ?: @"", av ?: @""];
+        NSMutableSet<NSString *> *vs = versByBase[ak]; if (!vs) versByBase[ak] = vs = [NSMutableSet set];
+        NSString *vv = a[@"version"]; if (vv.length) [vs addObject:vv];
+    }
+    // Single precomputation of the catalog (name/bundle -> base, variant, version) + index by bundle/base.
+    NSUInteger ccount = self.catalog.count;
+    NSMutableArray<NSArray<NSString *> *> *meta = [NSMutableArray arrayWithCapacity:ccount];
+    NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *byBid = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *byBase = [NSMutableDictionary dictionary];
+    for (NSUInteger ci = 0; ci < ccount; ci++) {
+        SigApp *c = self.catalog[ci];
+        NSString *cb = c.bundleId.lowercaseString ?: @"";
+        NSString *cbase = nil, *cvk = nil, *cvv = nil, *ccv = nil;
+        sig_src_parts(c.name, &cbase, &cvk, &cvv, &ccv);
+        cbase = cbase ?: @""; cvk = cvk ?: @"";
+        NSString *ver = (cvk.length && cvv.length) ? cvv : (c.version ?: @"");
+        [meta addObject:@[cb, cbase, cvk, ver, c.sourceName ?: @""]];
+        if (cb.length) {
+            NSMutableArray<NSNumber *> *a = byBid[cb]; if (!a) byBid[cb] = a = [NSMutableArray array];
+            [a addObject:@(ci)];
+        }
+        if (cbase.length) {
+            NSMutableArray<NSNumber *> *a = byBase[cbase]; if (!a) byBase[cbase] = a = [NSMutableArray array];
+            [a addObject:@(ci)];
+        }
+    }
+    NSMutableArray<SigUpdateItem *> *upd = [NSMutableArray array], *cur = [NSMutableArray array], *unk = [NSMutableArray array];
+    for (NSDictionary *inst in allInst) {
+        SigUpdateItem *it = [[SigUpdateItem alloc] init];
+        it.name = inst[@"name"]; it.bundleId = inst[@"bundleId"]; it.installedVersion = inst[@"version"];
+        it.iconURL = inst[@"iconURL"] ?: @""; it.trackedOnly = [inst[@"tracked"] boolValue];
+        NSString *bid = it.bundleId.lowercaseString;
+        NSString *al = sig_bundle_alias(bid);
+        NSString *instBase = nil, *instVar = nil, *instVV = nil, *instCore = nil;
+        sig_src_parts(it.name, &instBase, &instVar, &instVV, &instCore);
+        // Candidates: same bundle (or alias) or same base name, via index (O(1) instead of scanning the whole catalog).
+        NSMutableIndexSet *idxs = [NSMutableIndexSet indexSet];
+        if (bid.length) for (NSNumber *n in byBid[bid]) [idxs addIndex:n.unsignedIntegerValue];
+        if (al.length) for (NSNumber *n in byBid[al.lowercaseString]) [idxs addIndex:n.unsignedIntegerValue];
+        if (instBase.length) for (NSNumber *n in byBase[instBase]) [idxs addIndex:n.unsignedIntegerValue];
+        // Reference source: the tracked app's one (or the one whose version equals the installed version).
+        NSString *prefSrc = inst[@"sourceName"] ?: @"";
+        if (!prefSrc.length && it.installedVersion.length) {
+            for (SigApp *ca in self.catalog) {
+                NSString *cb2 = ca.bundleId.lowercaseString ?: @"";
+                BOOL sameB = cb2.length && (cb2 == bid || [cb2 isEqualToString:bid] || (al.length && [cb2 isEqualToString:al.lowercaseString]));
+                if (sameB && [sig_cand_ver(ca) isEqualToString:it.installedVersion] && ca.sourceName.length) { prefSrc = ca.sourceName; break; }
+            }
+        }
+        NSMutableDictionary<NSString *, NSNumber *> *byKey = [NSMutableDictionary dictionary];
+        for (NSUInteger ci = idxs.firstIndex; ci != NSNotFound; ci = [idxs indexGreaterThanIndex:ci]) {
+            NSArray<NSString *> *m = meta[ci];
+            NSString *cb = m[0], *cbase = m[1], *cvk = m[2], *ver = m[3];
+            NSString *key = [NSString stringWithFormat:@"%@|%@|%@", cb.length ? cb : cbase, cbase, cvk];
+            NSNumber *oldIdx = byKey[key];
+            if (!oldIdx || sig_ver_cmp(ver, meta[oldIdx.unsignedIntegerValue][3]) == NSOrderedDescending) byKey[key] = @(ci);
+        }
+        NSArray<NSNumber *> *candIdxs = [byKey.allValues sortedArrayUsingComparator:^NSComparisonResult(NSNumber *xi, NSNumber *yi) {
+            NSArray<NSString *> *xm = meta[xi.unsignedIntegerValue], *ym = meta[yi.unsignedIntegerValue];
+            if (prefSrc.length) {
+                BOOL xsrc = [xm[4] isEqualToString:prefSrc], ysrc = [ym[4] isEqualToString:prefSrc];
+                if (xsrc != ysrc) return xsrc ? NSOrderedAscending : NSOrderedDescending;
+            }
+            BOOL xs = sig_variant_match(instBase, instVar, xm[1], xm[2]), ys = sig_variant_match(instBase, instVar, ym[1], ym[2]);
+            if (xs != ys) return xs ? NSOrderedAscending : NSOrderedDescending;
+            // Same bundle (or alias) prioritized: prevents a homonym app from another source
+            // (e.g. "astral") from taking the place of the real Discord Astral mod.
+            BOOL xbun = bid.length && ([xm[0] isEqualToString:bid] || (al.length && [xm[0] isEqualToString:al.lowercaseString]));
+            BOOL ybun = bid.length && ([ym[0] isEqualToString:bid] || (al.length && [ym[0] isEqualToString:al.lowercaseString]));
+            if (xbun != ybun) return xbun ? NSOrderedAscending : NSOrderedDescending;
+            // With no identical variant, prefer the same base (Discord) over another mod (Enmity).
+            BOOL xb = xm[1].length && [xm[1] isEqualToString:instBase], yb = ym[1].length && [ym[1] isEqualToString:instBase];
+            if (xb != yb) return xb ? NSOrderedAscending : NSOrderedDescending;
+            NSComparisonResult r = sig_ver_cmp(ym[3], xm[3]);
+            if (r != NSOrderedSame) return r;
+            SigApp *x = self.catalog[xi.unsignedIntegerValue], *y = self.catalog[yi.unsignedIntegerValue];
+            return [x.sourceName ?: @"" localizedCaseInsensitiveCompare:y.sourceName ?: @""];
+        }];
+        NSNumber *bestIdx = candIdxs.firstObject;
+        SigApp *a = bestIdx ? self.catalog[bestIdx.unsignedIntegerValue] : nil;
+        it.app = a;
+        NSMutableArray<SigApp *> *alts = [NSMutableArray array];
+        if (a) {
+            NSArray<NSString *> *am = meta[bestIdx.unsignedIntegerValue];
+            for (NSUInteger k = 1; k < candIdxs.count && alts.count < 5; k++) [alts addObject:self.catalog[candIdxs[k].unsignedIntegerValue]];
+            it.alternatives = alts;
+            BOOL matchedVariant = sig_variant_match(instBase, instVar, am[1], am[2]);
+            it.alternative = !matchedVariant;
+            if (!matchedVariant && instVar.length) {
+                // Explicitly known variant (e.g. Discord Astral) missing from sources:
+                // do not display another mod (Enmity) in its place.
+                it.app = nil;
+                [unk addObject:it];
+            } else if (it.alternative) {
+                it.updateAvailable = YES; // other variant = alternative, never compared by number
+                [upd addObject:it];
+            } else {
+                NSString *iv = it.installedVersion.length ? it.installedVersion : @"";
+                NSString *cv = am[3];
+                BOOL newer = iv.length ? (sig_ver_cmp(cv, iv) == NSOrderedDescending) : YES;
+                it.updateAvailable = newer;
+                NSString *bk = [NSString stringWithFormat:@"%@|%@", instBase ?: @"", instVar ?: @""];
+                BOOL alreadyNewer = newer && cv.length && [versByBase[bk] containsObject:cv] && ![cv isEqualToString:iv];
+                if (alreadyNewer) continue; // already updated under another bundle id
+                if (newer) [upd addObject:it]; else [cur addObject:it];
+            }
+        } else {
+            [unk addObject:it];
+        }
+    }
+    NSComparator cmp = ^NSComparisonResult(SigUpdateItem *a, SigUpdateItem *b) {
+        return [a.name localizedCaseInsensitiveCompare:b.name];
+    };
+    self.updates = [upd sortedArrayUsingComparator:cmp];
+    self.current = [cur sortedArrayUsingComparator:cmp];
+    self.unknown = [unk sortedArrayUsingComparator:cmp];
+    NSString *badge = self.updates.count ? [NSString stringWithFormat:@"%lu", (unsigned long)self.updates.count] : nil;
+    self.tabBarItem.badgeValue = badge;
+    self.navigationController.tabBarItem.badgeValue = badge;
+    [self.table reloadData];
+    [self updateHeader];
+}
+
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tv trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
+    SigUpdateItem *it = [self listForSection:ip.section][(NSUInteger)ip.row];
+    if (!it.trackedOnly) return nil;
+    UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:T(@"Ne plus suivre") handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+        sig_tracked_remove(it.bundleId);
+        [self rebuildItems];
+        done(YES);
+    }];
+    return [UISwipeActionsConfiguration configurationWithActions:@[del]];
+}
+
+- (NSArray<SigUpdateItem *> *)listForSection:(NSInteger)s {
+    if (s == 0) return self.updates;
+    if (s == 1) return self.current;
+    return self.unknown;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return self.loading ? 0 : 3; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)[self listForSection:s].count; }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
+    if (s == 0) return [NSString stringWithFormat:T(@"Mises à jour (%lu)"), (unsigned long)self.updates.count];
+    if (s == 1) return [NSString stringWithFormat:T(@"À jour (%lu)"), (unsigned long)self.current.count];
+    return [NSString stringWithFormat:T(@"Hors sources (%lu)"), (unsigned long)self.unknown.count];
+}
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+    if (s == 0 && !self.loading) {
+        NSUInteger total = self.updates.count + self.current.count + self.unknown.count;
+        if (!total) return T(@"Aucune appli suivie. Installe une appli via Sigilo : elle sera ajoutée ici automatiquement.");
+        if (!self.updates.count) return T(@"Toutes les applis reconnues sont à jour.");
+    }
+    if (s == 2 && self.unknown.count) return T(@"Pas dans les sources actuelles (ou nom/bundle différent).");
+    return nil;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    static NSString *cid = @"updcard";
+    SigUpdateCell *c = [tv dequeueReusableCellWithIdentifier:cid];
+    if (!c) c = [[SigUpdateCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cid];
+    SigUpdateItem *it = [self listForSection:ip.section][(NSUInteger)ip.row];
+    c.nameLabel.text = it.name;
+    c.onAction = nil;
+    c.actionBtn.hidden = YES;
+    c.subLabel.textColor = UIColor.secondaryLabelColor;
+    if (it.updateAvailable && it.app) {
+        BOOL alt = it.alternative;
+        if (alt) {
+            c.subLabel.text = [NSString stringWithFormat:T(@"alternative %@ (%@) • %@"), sig_variant_label(it.app), it.app.bundleId ?: @"?", it.app.sourceName];
+            c.subLabel.textColor = UIColor.systemOrangeColor;
+        } else {
+            c.subLabel.text = [NSString stringWithFormat:T(@"%@ → %@ • %@"), it.installedVersion.length ? it.installedVersion : @"?", sig_cand_ver(it.app), it.app.sourceName];
+            c.subLabel.textColor = UIColor.systemBlueColor;
+        }
+        UIButtonConfiguration *bc = [UIButtonConfiguration filledButtonConfiguration];
+        bc.title = alt ? T(@"Alternative") : T(@"Mettre à jour");
+        bc.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+        bc.baseBackgroundColor = alt ? UIColor.systemOrangeColor : UIColor.systemBlueColor;
+        bc.baseForegroundColor = UIColor.whiteColor;
+        bc.contentInsets = NSDirectionalEdgeInsetsMake(7, 13, 7, 13);
+        bc.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attr) {
+            NSMutableDictionary *d = [attr mutableCopy];
+            d[NSFontAttributeName] = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+            return d;
+        };
+        c.actionBtn.configuration = bc;
+        c.actionBtn.hidden = NO;
+        __weak UpdateViewController *weakSelf = self;
+        c.onAction = ^{ [weakSelf confirmUpdate:it]; };
+    } else if (it.app) {
+        NSString *altTxt = it.alternatives.count ? [NSString stringWithFormat:T(@" • %lu alt."), (unsigned long)it.alternatives.count] : @"";
+        c.subLabel.text = [NSString stringWithFormat:T(@"%@ • à jour • %@%@"), it.installedVersion.length ? it.installedVersion : @"?", it.app.sourceName, altTxt];
+    } else {
+        c.subLabel.text = [NSString stringWithFormat:T(@"%@ • hors sources"), it.installedVersion.length ? it.installedVersion : @"?"];
+    }
+    c.icon.image = [SigIconLoader tile:nil size:48 symbol:@"app"];
+    NSString *iconURL = it.app.iconURL.length ? it.app.iconURL : it.iconURL;
+    if (iconURL.length) {
+        UIImage *hit = [SigIconLoader cached:iconURL];
+        if (hit) c.icon.image = [SigIconLoader tile:hit size:48 symbol:nil];
+        else {
+            __weak SigUpdateCell *wc = c;
+            NSString *expected = it.name;
+            [SigIconLoader load:iconURL completion:^(UIImage *img) {
+                if (img && [wc.nameLabel.text isEqualToString:expected]) wc.icon.image = [SigIconLoader tile:img size:48 symbol:nil];
+            }];
+        }
+    }
+    [c setNeedsLayout];
+    return c;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    SigUpdateItem *it = [self listForSection:ip.section][(NSUInteger)ip.row];
+    if (it.app && it.alternatives.count) { [self chooseCandidate:it]; return; }
+    if (it.updateAvailable) { [self confirmUpdate:it]; return; }
+    if (it.app) sig_alert(self, it.name, [NSString stringWithFormat:T(@"À jour : %@ (%@)"), it.app.version, it.app.sourceName]);
+    else sig_alert(self, it.name, [NSString stringWithFormat:T(@"Version %@ • bundle %@\nPas présent dans les sources actuelles."), it.installedVersion.length ? it.installedVersion : @"?", it.bundleId]);
+}
+
+- (void)chooseCandidate:(SigUpdateItem *)it {
+    NSMutableArray<SigApp *> *cands = [NSMutableArray array];
+    if (it.app) [cands addObject:it.app];
+    [cands addObjectsFromArray:it.alternatives];
+    if (!cands.count) { sig_alert(self, it.name, T(@"Aucune source disponible.")); return; }
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:it.name message:T(@"Choisir la source / variante") preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak UpdateViewController *ws = self;
+    for (SigApp *x in cands) {
+        NSString *t = [NSString stringWithFormat:@"%@ • %@ • %@", sig_variant_label(x), sig_cand_ver(x).length ? sig_cand_ver(x) : @"?", x.sourceName ?: @"source"];
+        [a addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(UIAlertAction *act){ [ws confirmApp:it app:x]; }]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)confirmUpdate:(SigUpdateItem *)it {
+    [self confirmApp:it app:it.app];
+}
+
+- (void)confirmApp:(SigUpdateItem *)it app:(SigApp *)app {
+    if (!app || !app.downloadURL.length) { sig_alert(self, T(@"Mise à jour"), T(@"Pas de lien de téléchargement dans la source.")); return; }
+    NSString *ab = nil, *avk = nil, *avv = nil, *acv = nil;
+    sig_src_parts(app.name, &ab, &avk, &avv, &acv);
+    NSString *ib = nil, *ivk = nil, *ivv = nil, *icv = nil;
+    sig_src_parts(it.name, &ib, &ivk, &ivv, &icv);
+    BOOL alt = it.bundleId.length && ((app.bundleId.length && ![app.bundleId.lowercaseString isEqualToString:it.bundleId.lowercaseString]) || !sig_variant_match(ib, ivk, ab, avk));
+    NSString *ver = sig_cand_ver(app);
+    NSString *msg = alt
+        ? [NSString stringWithFormat:T(@"%@ : installer la variante %@ (%@) • %@ • %@"), it.name, sig_variant_label(app), app.bundleId ?: @"?", ver.length ? ver : @"?", app.sourceName]
+        : [NSString stringWithFormat:T(@"%@ : %@ → %@ (%@)"), it.name, it.installedVersion.length ? it.installedVersion : @"?", ver.length ? ver : @"?", app.sourceName];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:(alt ? T(@"Installer l'alternative ?") : T(@"Mettre à jour ?")) message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:(alt ? T(@"Installer") : T(@"Mettre à jour")) style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self downloadAndInstall:it app:app]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)batchTapped {
+    NSMutableArray<SigUpdateItem *> *items = [NSMutableArray array];
+    for (SigUpdateItem *it in self.updates)
+        if (it.app && it.app.downloadURL.length && !it.alternative) [items addObject:it];
+    if (!items.count) { sig_alert(self, T(@"Mises à jour groupées"), T(@"Aucune mise à jour groupable.")); return; }
+    NSString *msg = [NSString stringWithFormat:T(@"Mettre à jour %lu applis ?"), (unsigned long)items.count];
+    msg = [msg stringByAppendingFormat:@"\n%@", T(@"Téléchargements en parallèle (3 max), puis signature et installation une par une.")];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Tout mettre à jour") message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Tout mettre à jour") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self startBatch:items]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)startBatch:(NSArray<SigUpdateItem *> *)items {
+    self.batchItems = items;
+    self.batchIndex = 0;
+    self.batchRunning = YES;
+    self.batchWaitingOpen = NO;
+    self.prefetchGen++;
+    self.prefetched = [NSMutableDictionary dictionary];
+    self.prefetchErrors = [NSMutableDictionary dictionary];
+    self.prefetchWaiters = [NSMutableDictionary dictionary];
+    self.prefetchActive = 0;
+    self.prefetchNext = 0;
+    [self prefetchPump];
+    [self batchNext];
+}
+
+- (void)stopBatch {
+    self.batchRunning = NO;
+    self.batchWaitingOpen = NO;
+    self.prefetchGen++;
+    self.prefetched = nil; self.prefetchErrors = nil; self.prefetchWaiters = nil;
+    self.prefetchActive = 0; self.prefetchNext = 0;
+    [self.batchTimer invalidate];
+    self.batchTimer = nil;
+    self.batchItems = nil;
+    [self updateHeader];
+}
+
+// Pre-download up to 3 IPAs in parallel; signing and installation remain serial.
+- (void)prefetchPump {
+    if (!self.batchRunning) return;
+    NSInteger gen = self.prefetchGen;
+    __weak UpdateViewController *ws = self;
+    while (self.prefetchActive < 3 && self.prefetchNext < (NSInteger)self.batchItems.count) {
+        NSInteger idx = self.prefetchNext++;
+        SigUpdateItem *it = self.batchItems[(NSUInteger)idx];
+        SigApp *app = it.app;
+        NSString *key = [NSString stringWithFormat:@"%ld", (long)idx];
+        if (!app || !app.downloadURL.length) { self.prefetchErrors[key] = T(@"Pas de lien de téléchargement dans la source."); continue; }
+        NSString *fname = [NSString stringWithFormat:@"%@-%@.ipa", sig_safe(it.name), sig_safe(app.version)];
+        NSString *dest = [sig_docs(@"Importes") stringByAppendingPathComponent:fname];
+        self.prefetchActive++;
+        sig_run_download(app.downloadURL, dest, ^(NSString *errMsg, NSString *saved) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UpdateViewController *s = ws; if (!s || s.prefetchGen != gen) return;
+                s.prefetchActive--;
+                if (errMsg) s.prefetchErrors[key] = errMsg; else if (saved) s.prefetched[key] = saved;
+                NSMutableArray *waiters = s.prefetchWaiters[key];
+                [s.prefetchWaiters removeObjectForKey:key];
+                for (id blk in waiters) { void (^cb)(NSString *, NSString *) = blk; cb(errMsg, saved); }
+                [s prefetchPump];
+            });
+        });
+    }
+}
+
+- (void)batchDownloadAtIndex:(NSInteger)idx completion:(void (^)(NSString *, NSString *))cb {
+    NSString *key = [NSString stringWithFormat:@"%ld", (long)idx];
+    if (self.prefetched[key]) { cb(nil, self.prefetched[key]); return; }
+    if (self.prefetchErrors[key]) { cb(self.prefetchErrors[key], nil); return; }
+    NSMutableArray *waiters = self.prefetchWaiters[key];
+    if (!waiters) { waiters = [NSMutableArray array]; self.prefetchWaiters[key] = waiters; }
+    [waiters addObject:[cb copy]];
+}
+
+- (void)batchNext {
+    if (!self.batchRunning) return;
+    if (self.batchIndex >= (NSInteger)self.batchItems.count) {
+        NSUInteger done = (NSUInteger)self.batchIndex;
+        self.batchRunning = NO;
+        self.prefetchGen++;
+        self.prefetched = nil; self.prefetchErrors = nil; self.prefetchWaiters = nil;
+        self.batchItems = nil;
+        [self.batchTimer invalidate];
+        self.batchTimer = nil;
+        sig_installed_invalidate();
+        [self rebuildItems];
+        sig_alert(self, T(@"Mises à jour terminées"), [NSString stringWithFormat:T(@"%lu appli(s) mise(s) à jour."), (unsigned long)done]);
+        return;
+    }
+    NSInteger idx = self.batchIndex;
+    SigUpdateItem *it = self.batchItems[(NSUInteger)idx];
+    SigApp *app = it.app;
+    NSUInteger pos = (NSUInteger)idx + 1, total = self.batchItems.count;
+    NSString *key = [NSString stringWithFormat:@"%ld", (long)idx];
+    BOOL ready = self.prefetched[key] != nil;
+    NSString *title = ready
+        ? [NSString stringWithFormat:T(@"Signature (%lu/%lu)"), (unsigned long)pos, (unsigned long)total]
+        : [NSString stringWithFormat:T(@"Téléchargement (%lu/%lu)"), (unsigned long)pos, (unsigned long)total];
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:title message:app.name preferredStyle:UIAlertControllerStyleAlert];
+    __weak UpdateViewController *ws = self;
+    [self presentViewController:wait animated:YES completion:^{
+        UpdateViewController *s = ws; if (!s || !s.batchRunning) return;
+        [s batchDownloadAtIndex:idx completion:^(NSString *errMsg, NSString *saved) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UpdateViewController *ss = ws; if (!ss || !ss.batchRunning) return;
+                if (errMsg || !saved) {
+                    [wait dismissViewControllerAnimated:YES completion:^{
+                        sig_alert(ss, T(@"Erreur"), errMsg ?: T(@"Erreur"));
+                        [ss stopBatch];
+                    }];
+                    return;
+                }
+                wait.title = [NSString stringWithFormat:T(@"Signature (%lu/%lu)"), (unsigned long)pos, (unsigned long)total];
+                wait.message = app.name;
+                NSArray *certs = sig_certs_load();
+                NSDictionary *cert = certs.firstObject;
+                long dylibs = 0;
+                for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:sig_docs(@"Tweaks") error:nil])
+                    if ([f.pathExtension.lowercaseString isEqualToString:@"dylib"]) dylibs++;
+                [SigSigner signIPA:saved name:app.name bundle:app.bundleId version:sig_cand_ver(app) minOS:nil cert:cert injectTweaks:(dylibs > 0) completion:^(NSString *out, NSString *err) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        UpdateViewController *sss = ws; if (!sss || !sss.batchRunning) return;
+                        if (err || !out) {
+                            [wait dismissViewControllerAnimated:YES completion:^{
+                                sig_alert(sss, T(@"Échec signature"), err ?: T(@"Création de l'IPA signée échouée"));
+                                [sss stopBatch];
+                            }];
+                            return;
+                        }
+                        if (it.bundleId.length) g_pending_replace_old = it.bundleId;
+                        sig_notify_files();
+                        wait.title = [NSString stringWithFormat:T(@"Installation (%lu/%lu)"), (unsigned long)pos, (unsigned long)total];
+                        wait.message = app.name;
+                        sss.batchWaitingOpen = YES;
+                        [SigInstaller install:out from:sss dismiss:wait name:app.name bundle:app.bundleId version:sig_cand_ver(app)];
+                    });
+                }];
+            });
+        }];
+    }];
+}
+
+- (void)otaOpened:(NSNotification *)n {
+    if (!self.batchRunning || !self.batchWaitingOpen) return;
+    self.batchWaitingOpen = NO;
+    BOOL ok = [n.userInfo[@"ok"] boolValue];
+    if (!ok) {
+        sig_alert(self, T(@"Échec installation"), T(@"iOS a refusé le lien d'installation"));
+        [self stopBatch];
+        return;
+    }
+    // Wait for iOS to finish downloading the IPA (sig_ota_delivered) before the next app.
+    self.batchTicks = 0;
+    [self.batchTimer invalidate];
+    __weak UpdateViewController *ws = self;
+    self.batchTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+        UpdateViewController *s = ws; if (!s || !s.batchRunning) { [timer invalidate]; return; }
+        s.batchTicks++;
+        if (sig_ota_delivered()) {
+            [timer invalidate]; s.batchTimer = nil;
+            s.batchIndex++;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [s batchNext]; });
+            return;
+        }
+        if (s.batchTicks > 180) {
+            [timer invalidate]; s.batchTimer = nil;
+            sig_alert(s, T(@"Mises à jour groupées"), T(@"Installation non confirmée : mises à jour groupées arrêtées."));
+            [s stopBatch];
+        }
+    }];
+}
+
+- (void)downloadAndInstall:(SigUpdateItem *)it app:(SigApp *)app {
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:T(@"Téléchargement") message:app.name preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:wait animated:YES completion:nil];
+    NSString *fname = [NSString stringWithFormat:@"%@-%@.ipa", sig_safe(it.name), sig_safe(app.version)];
+    NSString *dest = [sig_docs(@"Importes") stringByAppendingPathComponent:fname];
+    sig_run_download(app.downloadURL, dest, ^(NSString *errMsg, NSString *saved) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [wait dismissViewControllerAnimated:YES completion:^{
+                if (errMsg) { sig_alert(self, T(@"Erreur"), errMsg); return; }
+                if (it.bundleId.length) g_pending_replace_old = it.bundleId;
+                sig_notify_files();
+                [SigInstaller signAndInstall:saved name:app.name bundle:app.bundleId version:sig_cand_ver(app) from:self];
+            }];
+        });
+    });
+}
+@end
+
+#pragma mark - Settings / Certificates
+
+@interface SettingsViewController : UIViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
+@property (strong, nonatomic) UITableView *table;
+@property (strong, nonatomic) NSMutableArray *certs;
+@property (strong, nonatomic) NSMutableArray<NSURL *> *picked;
+@property (copy, nonatomic) NSString *pendingP12;
+@property (copy, nonatomic) NSString *pendingProv;
+@property (nonatomic) BOOL importingConfig;
+@end
+
+@implementation SettingsViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = T(@"Réglages");
+    sig_apply_bg(self);
+    self.table = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
+    self.table.backgroundColor = UIColor.clearColor;
+    self.table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.table.rowHeight = 74;
+    self.table.estimatedRowHeight = 74;
+    self.table.dataSource = self; self.table.delegate = self;
+    self.table.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:self.table];
+    self.navigationItem.rightBarButtonItem = sig_bar_icon(@"plus", self, @selector(importCert));
+}
+
+- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; self.certs = sig_certs_load(); [self.table reloadData]; }
+
+- (void)importCert {
+    self.pendingP12 = nil; self.pendingProv = nil;
+    [self openCertPicker];
+}
+
+- (void)openCertPicker {
+    self.importingConfig = NO;
+    NSArray<UTType *> *types = @[UTTypeData];
+    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
+    p.delegate = self; p.allowsMultipleSelection = YES;
+    [self presentViewController:p animated:YES completion:nil];
+}
+
+// Copy a chosen file into Certs/ to survive closing the picker.
+- (NSString *)persistPicked:(NSURL *)u ext:(NSString *)ext {
+    NSString *dst = [sig_docs(@"Certs") stringByAppendingPathComponent:[NSString stringWithFormat:@"pending.%@", ext]];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm removeItemAtPath:dst error:nil];
+    NSError *e = nil;
+    if (![fm copyItemAtPath:u.path toPath:dst error:&e]) { sig_alert(self, T(@"Erreur"), e.localizedDescription ?: T(@"Copie échouée")); return nil; }
+    return dst;
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if (self.importingConfig) {
+        self.importingConfig = NO;
+        if (urls.firstObject) [self restoreConfigFromURL:urls.firstObject];
+        return;
+    }
+    NSURL *p12 = nil, *prov = nil;
+    for (NSURL *u in urls) {
+        NSString *ext = u.pathExtension.lowercaseString;
+        if ([ext isEqualToString:@"p12"] || [ext isEqualToString:@"pfx"]) p12 = u;
+        else if ([ext isEqualToString:@"mobileprovision"] || [ext isEqualToString:@"provisionprofile"]) prov = u;
+    }
+    if (!p12 && !prov) { sig_alert(self, T(@"Fichier non reconnu"), T(@"Sélectionne un .p12 (ou .pfx) et un .mobileprovision.")); return; }
+    if (p12) { self.pendingP12 = [self persistPicked:p12 ext:@"p12"]; }
+    if (prov) { self.pendingProv = [self persistPicked:prov ext:@"mobileprovision"]; }
+    if (!self.pendingP12 || !self.pendingProv) {
+        BOOL needProv = (self.pendingProv == nil);
+        NSString *title = needProv ? T(@"Choisis le .mobileprovision") : T(@"Choisis le .p12");
+        NSString *msg = needProv ? T(@"Le .p12 est gardé. Sélectionne maintenant le fichier .mobileprovision (un seul fichier).") : T(@"Le .mobileprovision est gardé. Sélectionne maintenant le fichier .p12 (un seul fichier).");
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+        __weak SettingsViewController *ws = self;
+        [a addAction:[UIAlertAction actionWithTitle:T(@"Choisir") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ __weak SettingsViewController *w2 = ws; dispatch_async(dispatch_get_main_queue(), ^{ [w2 openCertPicker]; }); }]];
+        [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){ ws.pendingP12 = nil; ws.pendingProv = nil; [NSFileManager.defaultManager removeItemAtPath:[sig_docs(@"Certs") stringByAppendingPathComponent:@"pending.p12"] error:nil]; [NSFileManager.defaultManager removeItemAtPath:[sig_docs(@"Certs") stringByAppendingPathComponent:@"pending.mobileprovision"] error:nil]; }]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    [self askCertPassword];
+}
+
+- (void)askCertPassword {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Mot de passe") message:T(@"Mot de passe du .p12 (laisse vide si aucun)") preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *t){
+        t.placeholder = T(@"Mot de passe"); t.secureTextEntry = YES;
+        t.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        t.autocorrectionType = UITextAutocorrectionTypeNo;
+        t.spellCheckingType = UITextSpellCheckingTypeNo;
+        t.smartQuotesType = UITextSmartQuotesTypeNo;
+        t.smartDashesType = UITextSmartDashesTypeNo;
+        t.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
+    }];
+    __weak SettingsViewController *ws = self;
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Valider") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+        NSString *pass = a.textFields[0].text ?: @"";
+        if (!ws.pendingP12 || !ws.pendingProv) return;
+        [ws createCertFromP12:[NSURL fileURLWithPath:ws.pendingP12] prov:[NSURL fileURLWithPath:ws.pendingProv] password:pass];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){ ws.pendingP12 = nil; ws.pendingProv = nil; }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)createCertFromP12:(NSURL *)p12URL prov:(NSURL *)provURL password:(NSString *)pass {
+    NSString *uid = NSUUID.UUID.UUIDString;
+    NSString *dir = sig_docs(@"Certs");
+    NSString *p12path = [dir stringByAppendingPathComponent:[uid stringByAppendingString:@".p12"]];
+    NSString *provPath = [dir stringByAppendingPathComponent:[uid stringByAppendingString:@".mobileprovision"]];
+    NSError *err = nil;
+    if (![[NSFileManager defaultManager] copyItemAtPath:p12URL.path toPath:p12path error:&err] ||
+        ![[NSFileManager defaultManager] copyItemAtPath:provURL.path toPath:provPath error:&err]) {
+        sig_alert(self, T(@"Erreur"), err.localizedDescription ?: T(@"Copie échouée")); return;
+    }
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        char errbuf[256] = {0};
+        BOOL ok = sig_p12_check(p12path.UTF8String, pass.UTF8String, errbuf, sizeof(errbuf));
+        NSString *detail = [NSString stringWithUTF8String:errbuf];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!ok) {
+                [[NSFileManager defaultManager] removeItemAtPath:p12path error:nil];
+                [[NSFileManager defaultManager] removeItemAtPath:provPath error:nil];
+                UIAlertController *e = [UIAlertController alertControllerWithTitle:T(@"Mot de passe refusé") message:[NSString stringWithFormat:T(@"Impossible d'ouvrir le .p12 avec ce mot de passe.\n%@"), detail.length ? detail : T(@"Erreur OpenSSL")] preferredStyle:UIAlertControllerStyleAlert];
+                __weak SettingsViewController *ws = self;
+                [e addAction:[UIAlertAction actionWithTitle:T(@"Réessayer") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ dispatch_async(dispatch_get_main_queue(), ^{ [ws askCertPassword]; }); }]];
+                [e addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){ ws.pendingP12 = nil; ws.pendingProv = nil; }]];
+                [self presentViewController:e animated:YES completion:nil];
+                return;
+            }
+            sig_kc_set(uid, pass);
+            NSMutableArray *certs = sig_certs_load();
+            [certs addObject:@{@"id": uid, @"name": [p12URL.lastPathComponent stringByDeletingPathExtension], @"p12": [uid stringByAppendingString:@".p12"], @"prov": [uid stringByAppendingString:@".mobileprovision"]}];
+            sig_certs_save(certs);
+            self.certs = certs;
+            [self.table reloadData];
+            NSFileManager *fm = NSFileManager.defaultManager;
+            [fm removeItemAtPath:[sig_docs(@"Certs") stringByAppendingPathComponent:@"pending.p12"] error:nil];
+            [fm removeItemAtPath:[sig_docs(@"Certs") stringByAppendingPathComponent:@"pending.mobileprovision"] error:nil];
+            self.pendingP12 = nil; self.pendingProv = nil;
+            sig_alert(self, T(@"Certificat ajouté"), T(@"Tu peux maintenant signer une IPA avec ce certificat."));
+        });
+    });
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 0 ? T(@"Certificats") : (s == 1 ? T(@"Sauvegarde") : T(@"Infos")); }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
+    if (s == 1) return 2;
+    if (s == 2) return 3;
+    return self.certs.count ? (NSInteger)self.certs.count : 1;
+}
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    static NSString *cid = @"cell";
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:cid];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+    sig_style_cell(c);
+    if (ip.section == 0) {
+        c.imageView.image = [SigIconLoader tile:nil size:48 symbol:(self.certs.count ? @"checkmark.seal.fill" : @"key.fill")];
+        c.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        c.imageView.layer.cornerRadius = 12; c.imageView.layer.cornerCurve = kCACornerCurveContinuous; c.imageView.clipsToBounds = YES;
+        if (!self.certs.count) {
+            c.textLabel.text = T(@"Aucun certificat"); c.textLabel.textColor = UIColor.secondaryLabelColor;
+            c.detailTextLabel.text = T(@"Appuie sur + puis choisis le .p12 et le .mobileprovision (un par un ou ensemble)"); c.accessoryType = UITableViewCellAccessoryNone;
+        } else {
+            NSDictionary *cert = self.certs[(NSUInteger)ip.row];
+            c.textLabel.text = cert[@"name"];
+            c.textLabel.textColor = UIColor.labelColor;
+            c.detailTextLabel.text = T(@"p12 + mobileprovision (mot de passe en Keychain)");
+            c.accessoryType = UITableViewCellAccessoryNone;
+        }
+    } else if (ip.section == 1) {
+        c.imageView.image = [SigIconLoader tile:nil size:48 symbol:(ip.row == 0 ? @"square.and.arrow.up" : @"square.and.arrow.down")];
+        c.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        c.imageView.layer.cornerRadius = 12; c.imageView.layer.cornerCurve = kCACornerCurveContinuous; c.imageView.clipsToBounds = YES;
+        c.textLabel.text = ip.row == 0 ? T(@"Exporter la config") : T(@"Importer la config");
+        c.textLabel.textColor = UIColor.labelColor;
+        c.detailTextLabel.text = ip.row == 0 ? T(@"Préférences, applis suivies, sources et noms des certificats (sans secrets).") : T(@"Restaure les préférences, applis suivies et sources. Les certificats doivent être réimportés manuellement.");
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (ip.section == 2) {
+        c.imageView.image = [SigIconLoader tile:nil size:48 symbol:(ip.row == 0 ? @"info.circle.fill" : (ip.row == 1 ? @"externaldrive.fill" : @"globe"))];
+        c.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        c.imageView.layer.cornerRadius = 12; c.imageView.layer.cornerCurve = kCACornerCurveContinuous; c.imageView.clipsToBounds = YES;
+        c.accessoryType = UITableViewCellAccessoryNone; c.textLabel.textColor = UIColor.labelColor;
+        if (ip.row == 0) {
+            NSString *v = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"?";
+            c.textLabel.text = [NSString stringWithFormat:@"Sigilo %@", v]; c.detailTextLabel.text = T(@"Toucher : diagnostic installées");
+            c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
+        else if (ip.row == 1) { c.textLabel.text = T(@"Stockage"); c.detailTextLabel.text = T(@"Documents/Importes, Signes, Tweaks, Certs"); }
+        else {
+            NSString *l = sig_lang();
+            c.textLabel.text = T(@"Langue");
+            c.detailTextLabel.text = [l isEqualToString:@"fr"] ? @"Français" : ([l isEqualToString:@"es"] ? @"Español" : @"English");
+            c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
+    }
+    return c;
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    if (ip.section == 1) {
+        if (ip.row == 0) [self exportConfig]; else [self importConfig];
+        return;
+    }
+    if (ip.section == 2 && ip.row == 0) {
+        NSString *diag = nil;
+        NSArray *inst = sig_installed_apps(&diag);
+        NSDictionary *sets = sig_installed_sets();
+        NSSet *bids = sets[@"bids"], *names = sets[@"names"];
+        NSMutableArray *bl = [NSMutableArray array];
+        for (NSDictionary *d in inst) { NSString *b = d[@"bundleId"]; if (b.length) [bl addObject:b]; }
+        NSArray *sb = [[bids allObjects] sortedArrayUsingSelector:@selector(compare:)];
+        NSArray *sn = [[names allObjects] sortedArrayUsingSelector:@selector(compare:)];
+        NSString *msg = [NSString stringWithFormat:@"diag: %@\ninst: %lu\nbids: %lu\n%@\nnames: %lu\n%@", diag ?: @"-", (unsigned long)inst.count, (unsigned long)bids.count, [[sb subarrayWithRange:NSMakeRange(0, MIN(sb.count, 12))] componentsJoinedByString:@", "], (unsigned long)names.count, [[sn subarrayWithRange:NSMakeRange(0, MIN(sn.count, 12))] componentsJoinedByString:@", "]];
+        sig_log_crash([@"DIAG " stringByAppendingString:[msg stringByReplacingOccurrencesOfString:@"\n" withString:@" | "]]);
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Diagnostic installées") message:msg preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:T(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    if (ip.section == 2 && ip.row == 2) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Langue") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+        NSArray *codes = @[@"en", @"fr", @"es"];
+        NSArray *names = @[@"English", @"Français", @"Español"];
+        for (NSUInteger i = 0; i < codes.count; i++) {
+            [a addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ sig_lang_set(codes[i]); }]];
+        }
+        [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    if (ip.section != 0 || !self.certs.count) return;
+    NSDictionary *cert = self.certs[(NSUInteger)ip.row];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:cert[@"name"] message:T(@"Supprimer ce certificat ?") preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Supprimer") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){
+        [[NSFileManager defaultManager] removeItemAtPath:sig_cert_path(cert, @"p12") error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:sig_cert_path(cert, @"prov") error:nil];
+        sig_kc_del(cert[@"id"]);
+        NSMutableArray *certs = sig_certs_load();
+        [certs removeObject:cert];
+        sig_certs_save(certs);
+        self.certs = certs; [self.table reloadData];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+#pragma mark - Export / import configuration
+
+- (void)exportConfig {
+    NSMutableDictionary *cfg = [NSMutableDictionary dictionary];
+    cfg[@"sigiloConfigVersion"] = @1;
+    NSDateFormatter *df = [[NSDateFormatter alloc] init]; df.dateFormat = @"yyyy-MM-dd'T'HH:mm:ssZ";
+    cfg[@"exportedAt"] = [df stringFromDate:[NSDate date]];
+    cfg[@"lang"] = sig_lang();
+    cfg[@"tracked"] = sig_tracked_all();
+    NSMutableArray *custom = [NSMutableArray array];
+    NSString *sp = [sig_docs(@"Sources") stringByAppendingPathComponent:@"sources.json"];
+    NSData *cd = [NSData dataWithContentsOfFile:sp];
+    NSArray *prev = cd ? [NSJSONSerialization JSONObjectWithData:cd options:0 error:nil] : nil;
+    if ([prev isKindOfClass:NSArray.class]) custom = [prev mutableCopy];
+    NSMutableArray *files = [NSMutableArray array];
+    NSString *dir = [sig_docs(@"Sources") stringByAppendingPathComponent:@"Fichiers"];
+    for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil] ?: @[]) {
+        if (![f.pathExtension.lowercaseString isEqualToString:@"json"]) continue;
+        NSData *fd = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:f]];
+        id content = fd ? [NSJSONSerialization JSONObjectWithData:fd options:0 error:nil] : nil;
+        if (content) [files addObject:@{@"name": f.stringByDeletingPathExtension, @"content": content}];
+    }
+    cfg[@"sources"] = @{@"custom": custom, @"files": files};
+    NSMutableArray *certs = [NSMutableArray array];
+    for (NSDictionary *c in sig_certs_load()) {
+        [certs addObject:@{@"name": c[@"name"] ?: @"", @"id": c[@"id"] ?: @"",
+                           @"hasP12": @([[NSFileManager defaultManager] fileExistsAtPath:sig_cert_path(c, @"p12")]),
+                           @"hasProv": @([[NSFileManager defaultManager] fileExistsAtPath:sig_cert_path(c, @"prov")])}];
+    }
+    cfg[@"certs"] = certs;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:cfg options:NSJSONWritingPrettyPrinted error:nil];
+    NSString *edir = sig_docs(@"Export");
+    [[NSFileManager defaultManager] createDirectoryAtPath:edir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSDateFormatter *nf = [[NSDateFormatter alloc] init]; nf.dateFormat = @"yyyyMMdd-HHmm";
+    NSString *path = [edir stringByAppendingPathComponent:[NSString stringWithFormat:@"sigilo-config-%@.json", [nf stringFromDate:[NSDate date]]]];
+    if (!data || ![data writeToFile:path atomically:YES]) { sig_alert(self, T(@"Import échoué"), T(@"Impossible d'enregistrer la configuration.")); return; }
+    UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
+    av.popoverPresentationController.sourceView = self.view;
+    av.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
+    [self presentViewController:av animated:YES completion:nil];
+}
+
+- (void)importConfig {
+    self.importingConfig = YES;
+    UTType *t = [UTType typeWithFilenameExtension:@"json"] ?: UTTypeData;
+    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[t] asCopy:YES];
+    p.delegate = self; p.allowsMultipleSelection = NO;
+    [self presentViewController:p animated:YES completion:nil];
+}
+
+- (void)restoreConfigFromURL:(NSURL *)u {
+    NSData *d = [NSData dataWithContentsOfFile:u.path];
+    id obj = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+    if (![obj isKindOfClass:NSDictionary.class] || !obj[@"sigiloConfigVersion"]) {
+        sig_alert(self, T(@"Import échoué"), T(@"Fichier de configuration invalide"));
+        return;
+    }
+    NSDictionary *cfg = obj;
+    NSString *lang = [cfg[@"lang"] isKindOfClass:NSString.class] ? cfg[@"lang"] : nil;
+    if (lang.length) sig_lang_set(lang);
+    NSMutableDictionary *tracked = sig_tracked_all();
+    NSInteger addedApps = 0;
+    NSDictionary *inc = [cfg[@"tracked"] isKindOfClass:NSDictionary.class] ? cfg[@"tracked"] : @{};
+    for (NSString *k in inc) {
+        if (![inc[k] isKindOfClass:NSDictionary.class] || tracked[k]) continue;
+        tracked[k] = inc[k]; addedApps++;
+    }
+    if (addedApps) sig_tracked_save(tracked);
+    NSInteger addedSources = 0;
+    NSDictionary *src = [cfg[@"sources"] isKindOfClass:NSDictionary.class] ? cfg[@"sources"] : @{};
+    NSMutableArray *custom = [NSMutableArray array];
+    NSString *sp = [sig_docs(@"Sources") stringByAppendingPathComponent:@"sources.json"];
+    NSData *cd = [NSData dataWithContentsOfFile:sp];
+    NSArray *prev = cd ? [NSJSONSerialization JSONObjectWithData:cd options:0 error:nil] : nil;
+    if ([prev isKindOfClass:NSArray.class]) custom = [prev mutableCopy];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (NSDictionary *x in custom) if ([x isKindOfClass:NSDictionary.class] && x[@"url"]) [seen addObject:x[@"url"]];
+    BOOL touchedCustom = NO;
+    for (id x in [src[@"custom"] isKindOfClass:NSArray.class] ? src[@"custom"] : @[]) {
+        if (![x isKindOfClass:NSDictionary.class] || !x[@"url"] || [seen containsObject:x[@"url"]]) continue;
+        [seen addObject:x[@"url"]];
+        [custom addObject:@{@"name": [x[@"name"] length] ? x[@"name"] : ([[NSURL URLWithString:x[@"url"]] host] ?: @"Source"), @"url": x[@"url"]}];
+        addedSources++; touchedCustom = YES;
+    }
+    if (touchedCustom) {
+        NSData *nd = [NSJSONSerialization dataWithJSONObject:custom options:NSJSONWritingPrettyPrinted error:nil];
+        [nd writeToFile:sp atomically:YES];
+    }
+    NSString *dir = [sig_docs(@"Sources") stringByAppendingPathComponent:@"Fichiers"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    for (id x in [src[@"files"] isKindOfClass:NSArray.class] ? src[@"files"] : @[]) {
+        if (![x isKindOfClass:NSDictionary.class] || !x[@"name"] || !x[@"content"]) continue;
+        NSString *name = [sig_safe([x[@"name"] description]) stringByAppendingString:@".json"];
+        NSString *dest = [dir stringByAppendingPathComponent:name];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:dest]) continue;
+        NSData *fd = [NSJSONSerialization dataWithJSONObject:x[@"content"] options:NSJSONWritingPrettyPrinted error:nil];
+        if (fd && [fd writeToFile:dest atomically:YES]) addedSources++;
+    }
+    if (addedSources) [[NSNotificationCenter defaultCenter] postNotificationName:@"sigilo_sources_changed" object:nil];
+    NSInteger certCount = [cfg[@"certs"] isKindOfClass:NSArray.class] ? (NSInteger)[cfg[@"certs"] count] : 0;
+    NSString *msg = [NSString stringWithFormat:T(@"%ld appli(s) suivie(s), %ld source(s) restaurée(s)."), (long)addedApps, (long)addedSources];
+    if (certCount > 0) msg = [msg stringByAppendingFormat:@"\n%@", [NSString stringWithFormat:T(@"Certificats à réimporter manuellement (.p12 + .mobileprovision) : %ld"), (long)certCount]];
+    sig_alert(self, T(@"Configuration restaurée"), msg);
+}
+@end
+
+#pragma mark - Floating glass tab bar
+
+@interface SigTabBarController : UITabBarController
+@end
+@implementation SigTabBarController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    // iOS 26+: let the native UITabBar adopt Liquid Glass (floating capsule bar).
+    if (![NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){26, 0, 0}])
+        self.tabBar.backgroundColor = sig_tabbar_bg_color();
+}
+@end
+
+#pragma mark - AppDelegate
+
+@interface AppDelegate : UIResponder <UIApplicationDelegate>
+@property (strong, nonatomic) UIWindow *window;
+@end
+
+static void sig_log_crash(NSString *line) {
+    static NSObject *lock; static dispatch_once_t once; dispatch_once(&once, ^{ lock = [NSObject new]; });
+    @synchronized(lock) {
+        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *p = [docs stringByAppendingPathComponent:@"crash.log"];
+        NSDateFormatter *df = [[NSDateFormatter alloc] init];
+        df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+        NSString *entry = [NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:[NSDate date]], line ?: @"?"];
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:p];
+        if (!fh) [[NSFileManager defaultManager] createFileAtPath:p contents:nil attributes:nil];
+        fh = [NSFileHandle fileHandleForWritingAtPath:p];
+        if (fh) { [fh seekToEndOfFile]; [fh writeData:[entry dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile]; }
+    }
+}
+void sig_log_ota(const char *msg) {
+    sig_log_crash([NSString stringWithUTF8String:msg ?: "OTA ?"]);
+}
+static void sig_uncaught_handler(NSException *ex) {
+    NSString *msg = [NSString stringWithFormat:@"EXCEPTION %@: %@\n%@", ex.name, ex.reason, [[ex callStackSymbols] componentsJoinedByString:@"\n"]];
+    sig_log_crash(msg);
+}
+
+@implementation AppDelegate
+
+- (SigTabBarController *)makeTabs {
+    SigTabBarController *tabs = [[SigTabBarController alloc] init];
+    SourcesViewController *src = [[SourcesViewController alloc] init];
+    UpdateViewController *upd = [[UpdateViewController alloc] init];
+    [upd loadViewIfNeeded]; // load the catalog observer for the tab badge
+    FilesViewController *files = [[FilesViewController alloc] init];
+    SettingsViewController *set = [[SettingsViewController alloc] init];
+    UINavigationController *n1 = [[UINavigationController alloc] initWithRootViewController:src];
+    UINavigationController *nu = [[UINavigationController alloc] initWithRootViewController:upd];
+    UINavigationController *n2 = [[UINavigationController alloc] initWithRootViewController:files];
+    UINavigationController *n3 = [[UINavigationController alloc] initWithRootViewController:set];
+    n1.tabBarItem = [[UITabBarItem alloc] initWithTitle:T(@"Sources") image:[UIImage systemImageNamed:@"square.grid.2x2"] selectedImage:[UIImage systemImageNamed:@"square.grid.2x2.fill"]];
+    nu.tabBarItem = [[UITabBarItem alloc] initWithTitle:T(@"Mises à jour") image:[UIImage systemImageNamed:@"arrow.down.circle"] selectedImage:[UIImage systemImageNamed:@"arrow.down.circle.fill"]];
+    n2.tabBarItem = [[UITabBarItem alloc] initWithTitle:T(@"Fichiers") image:[UIImage systemImageNamed:@"folder"] selectedImage:[UIImage systemImageNamed:@"folder.fill"]];
+    n3.tabBarItem = [[UITabBarItem alloc] initWithTitle:T(@"Réglages") image:[UIImage systemImageNamed:@"gearshape"] selectedImage:[UIImage systemImageNamed:@"gearshape.fill"]];
+    if (@available(iOS 15.0, *)) {
+        UINavigationBarAppearance *navAp = [[UINavigationBarAppearance alloc] init];
+        [navAp configureWithDefaultBackground];
+        navAp.backgroundEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
+        navAp.shadowColor = UIColor.clearColor;
+        navAp.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold]};
+        navAp.largeTitleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:34 weight:UIFontWeightBold], NSForegroundColorAttributeName: UIColor.labelColor};
+        UINavigationBarAppearance *navScroll = [[UINavigationBarAppearance alloc] init];
+        [navScroll configureWithTransparentBackground];
+        navScroll.shadowColor = UIColor.clearColor;
+        navScroll.titleTextAttributes = navAp.titleTextAttributes;
+        navScroll.largeTitleTextAttributes = navAp.largeTitleTextAttributes;
+        BOOL ios26 = [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){26, 0, 0}];
+        UITabBarAppearance *tabAp = [[UITabBarAppearance alloc] init];
+        [tabAp configureWithOpaqueBackground];
+        tabAp.backgroundColor = sig_tabbar_bg_color();
+        tabAp.shadowColor = sig_separator_color();
+        tabAp.stackedLayoutAppearance.normal.iconColor = UIColor.secondaryLabelColor;
+        tabAp.stackedLayoutAppearance.normal.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:10 weight:UIFontWeightMedium], NSForegroundColorAttributeName: UIColor.secondaryLabelColor};
+        tabAp.stackedLayoutAppearance.selected.iconColor = UIColor.systemBlueColor;
+        tabAp.stackedLayoutAppearance.selected.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold], NSForegroundColorAttributeName: UIColor.systemBlueColor};
+        tabAp.stackedLayoutAppearance.normal.iconColor = UIColor.secondaryLabelColor;
+        tabAp.stackedLayoutAppearance.normal.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold], NSForegroundColorAttributeName: UIColor.secondaryLabelColor};
+        tabAp.stackedLayoutAppearance.selected.iconColor = UIColor.systemBlueColor;
+        tabAp.stackedLayoutAppearance.selected.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:10 weight:UIFontWeightBold], NSForegroundColorAttributeName: UIColor.systemBlueColor};
+        for (UINavigationController *nc in @[n1, nu, n2, n3]) {
+            nc.navigationBar.standardAppearance = navAp;
+            nc.navigationBar.compactAppearance = navAp;
+            nc.navigationBar.scrollEdgeAppearance = navScroll;
+            nc.navigationBar.prefersLargeTitles = YES;
+            nc.navigationBar.tintColor = UIColor.systemBlueColor;
+        }
+        if (!ios26) {
+            tabs.tabBar.standardAppearance = tabAp;
+            if (@available(iOS 15.0, *)) tabs.tabBar.scrollEdgeAppearance = tabAp;
+        }
+        tabs.view.tintColor = UIColor.systemBlueColor;
+    }
+    tabs.viewControllers = @[n1, nu, n2, n3];
+    return tabs;
+}
+
+- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {
+    sig_docs(@"Importes");
+    NSSetUncaughtExceptionHandler(&sig_uncaught_handler);
+    sig_log_crash([NSString stringWithFormat:@"LAUNCH %@ (%@)", NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"?", NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"] ?: @"?"]); sig_docs(@"Signes"); sig_docs(@"Tweaks"); sig_docs(@"Certs");
+    SigTabBarController *tabs = [self makeTabs];
+    self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    self.window.rootViewController = tabs;
+    [self.window makeKeyAndVisible];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(langChanged:) name:@"sigilo_lang_changed" object:nil];
+    return YES;
+}
+
+- (void)langChanged:(NSNotification *)n {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SigTabBarController *tabs = [self makeTabs];
+        tabs.selectedIndex = 3;
+        self.window.rootViewController = tabs;
+    });
+}
+@end
+
+int main(int argc, char *argv[]) {
+    @autoreleasepool { return UIApplicationMain(argc, argv, nil, @"AppDelegate"); }
+}
