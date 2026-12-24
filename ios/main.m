@@ -251,6 +251,19 @@ static NSString *T(NSString *s) {
             @"Re-signer": @"Re-sign",
             @"Re-signer avec un certificat": @"Re-sign with a certificate",
             @"Sauvegarde des sources": @"Sources backup",
+            @"Mise à jour de l'app": @"App update",
+            @"Mettre à jour Sigilo": @"Update Sigilo",
+            @"Recherche de mise à jour…": @"Checking for updates…",
+            @"Téléchargement de Sigilo %@…": @"Downloading Sigilo %@…",
+            @"Sigilo est à jour": @"Sigilo is up to date",
+            @"Version %@ (dernière release GitHub : %@).": @"Version %@ (latest GitHub release: %@).",
+            @"Mise à jour de Sigilo": @"Sigilo update",
+            @"Mise à jour disponible : %@ → %@": @"Update available: %@ → %@",
+            @"Sigilo %@ • à jour": @"Sigilo %@ • up to date",
+            @"Version %@ • vérifier sur GitHub": @"Version %@ • check GitHub",
+            @"Impossible de vérifier les mises à jour : %@": @"Could not check for updates: %@",
+            @"Réponse GitHub invalide": @"Invalid GitHub response",
+            @"Aucun IPA dans la dernière release GitHub.": @"No IPA asset in the latest GitHub release.",
         };
         es = @{
             @"Téléchargement échoué": @"Error de descarga",
@@ -467,6 +480,19 @@ static NSString *T(NSString *s) {
             @"Re-signer": @"Volver a firmar",
             @"Re-signer avec un certificat": @"Volver a firmar con un certificado",
             @"Sauvegarde des sources": @"Copia de fuentes",
+            @"Mise à jour de l'app": @"Actualización de la app",
+            @"Mettre à jour Sigilo": @"Actualizar Sigilo",
+            @"Recherche de mise à jour…": @"Buscando actualizaciones…",
+            @"Téléchargement de Sigilo %@…": @"Descargando Sigilo %@…",
+            @"Sigilo est à jour": @"Sigilo está actualizado",
+            @"Version %@ (dernière release GitHub : %@).": @"Versión %@ (última release de GitHub: %@).",
+            @"Mise à jour de Sigilo": @"Actualización de Sigilo",
+            @"Mise à jour disponible : %@ → %@": @"Actualización disponible: %@ → %@",
+            @"Sigilo %@ • à jour": @"Sigilo %@ • actualizado",
+            @"Version %@ • vérifier sur GitHub": @"Versión %@ • comprobar en GitHub",
+            @"Impossible de vérifier les mises à jour : %@": @"No se pudieron comprobar las actualizaciones: %@",
+            @"Réponse GitHub invalide": @"Respuesta de GitHub no válida",
+            @"Aucun IPA dans la dernière release GitHub.": @"No hay IPA en la última release de GitHub.",
         };
     });
     NSString *l = sig_lang();
@@ -4051,6 +4077,103 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
 
 #pragma mark - Settings / Certificates
 
+#pragma mark - App self-update (GitHub releases)
+
+static NSString *sig_app_version(void) {
+    return NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"0";
+}
+
+@interface SigGitHubRelease : NSObject
+@property (nonatomic, copy) NSString *tag, *version, *ipaName, *ipaURL, *digest;
+@property (nonatomic) unsigned long long size;
+@end
+@implementation SigGitHubRelease
+@end
+
+static void sig_github_latest_release(void (^done)(SigGitHubRelease *, NSError *)) {
+    NSURL *u = [NSURL URLWithString:@"https://api.github.com/repos/SashaMTR/sigilo/releases/latest"];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
+    [req setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
+    [req setValue:@"Sigilo-iOS" forHTTPHeaderField:@"User-Agent"];
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        if (err) { done(nil, err); return; }
+        NSInteger status = [(NSHTTPURLResponse *)resp statusCode];
+        if (status != 200) {
+            done(nil, [NSError errorWithDomain:@"SigiloGitHub" code:status userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"GitHub HTTP %ld", (long)status]}]);
+            return;
+        }
+        id obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if (![obj isKindOfClass:NSDictionary.class]) {
+            done(nil, [NSError errorWithDomain:@"SigiloGitHub" code:1 userInfo:@{NSLocalizedDescriptionKey: T(@"Réponse GitHub invalide")}]);
+            return;
+        }
+        NSDictionary *j = obj;
+        NSString *tag = [j[@"tag_name"] isKindOfClass:NSString.class] ? j[@"tag_name"] : @"";
+        if (!tag.length) {
+            done(nil, [NSError errorWithDomain:@"SigiloGitHub" code:2 userInfo:@{NSLocalizedDescriptionKey: T(@"Réponse GitHub invalide")}]);
+            return;
+        }
+        NSDictionary *chosen = nil;
+        for (id x in [j[@"assets"] isKindOfClass:NSArray.class] ? j[@"assets"] : @[]) {
+            if (![x isKindOfClass:NSDictionary.class]) continue;
+            NSString *n = [x[@"name"] isKindOfClass:NSString.class] ? x[@"name"] : @"";
+            if (![n.lowercaseString hasSuffix:@".ipa"]) continue;
+            if (!chosen || [n.lowercaseString containsString:@"sigilo"]) { chosen = x; if ([n.lowercaseString containsString:@"sigilo"]) break; }
+        }
+        NSString *apiAssetURL = [chosen[@"url"] isKindOfClass:NSString.class] ? chosen[@"url"] : nil;
+        NSString *browserURL = [chosen[@"browser_download_url"] isKindOfClass:NSString.class] ? chosen[@"browser_download_url"] : nil;
+        NSString *ipaURL = apiAssetURL.length ? apiAssetURL : browserURL;
+        if (!chosen || !ipaURL.length) {
+            done(nil, [NSError errorWithDomain:@"SigiloGitHub" code:3 userInfo:@{NSLocalizedDescriptionKey: T(@"Aucun IPA dans la dernière release GitHub.")}]);
+            return;
+        }
+        SigGitHubRelease *rel = [SigGitHubRelease new];
+        rel.tag = tag;
+        rel.version = ([tag hasPrefix:@"v"] || [tag hasPrefix:@"V"]) ? [tag substringFromIndex:1] : tag;
+        rel.ipaName = [chosen[@"name"] isKindOfClass:NSString.class] ? chosen[@"name"] : @"Sigilo.ipa";
+        rel.ipaURL = ipaURL;
+        rel.digest = [chosen[@"digest"] isKindOfClass:NSString.class] ? chosen[@"digest"] : @"";
+        rel.size = [chosen[@"size"] respondsToSelector:@selector(unsignedLongLongValue)] ? [chosen[@"size"] unsignedLongLongValue] : 0;
+        done(rel, nil);
+    }] resume];
+}
+
+static void sig_github_download_ipa(SigGitHubRelease *rel, void (^done)(NSString *, NSError *)) {
+    NSURL *u = [NSURL URLWithString:rel.ipaURL];
+    if (!u) {
+        done(nil, [NSError errorWithDomain:@"SigiloGitHub" code:4 userInfo:@{NSLocalizedDescriptionKey: T(@"Lien invalide")}]);
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:120];
+    [req setValue:@"Sigilo-iOS" forHTTPHeaderField:@"User-Agent"];
+    // GitHub API asset URL requires octet-stream to redirect to the IPA itself.
+    [req setValue:@"application/octet-stream" forHTTPHeaderField:@"Accept"];
+    [[NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
+        if (err) { done(nil, err); return; }
+        NSInteger status = [(NSHTTPURLResponse *)resp statusCode];
+        if (status != 200) {
+            done(nil, [NSError errorWithDomain:@"SigiloGitHub" code:status userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:T(@"Serveur a refusé le téléchargement (HTTP %ld)%@"), (long)status, @""]}]);
+            return;
+        }
+        NSString *dest = [sig_docs(@"Importes") stringByAppendingPathComponent:sig_safe(rel.ipaName)];
+        NSError *saveErr = nil;
+        if (!loc || !sig_save_download(loc, dest, &saveErr)) {
+            done(nil, saveErr ?: [NSError errorWithDomain:@"SigiloGitHub" code:5 userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:T(@"Sauvegarde IPA échouée : %@"), saveErr.localizedDescription ?: T(@"erreur inconnue")]}]);
+            return;
+        }
+        NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:dest error:nil];
+        unsigned long long got = [attrs[NSFileSize] unsignedLongLongValue];
+        if (got < 100000 || (rel.size > 0 && got != rel.size)) {
+            [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
+            done(nil, [NSError errorWithDomain:@"SigiloGitHub" code:6 userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:T(@"Fichier téléchargé vide ou invalide (%llu octets)"), got]}]);
+            return;
+        }
+        done(dest, nil);
+    }] resume];
+}
+
+static NSTimeInterval g_sig_update_last_check = 0;
+
 @interface SettingsViewController : UIViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
 @property (strong, nonatomic) UITableView *table;
 @property (strong, nonatomic) NSMutableArray *certs;
@@ -4058,6 +4181,10 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
 @property (copy, nonatomic) NSString *pendingP12;
 @property (copy, nonatomic) NSString *pendingProv;
 @property (nonatomic) BOOL importingConfig;
+@property (strong, nonatomic) SigGitHubRelease *latestRelease;
+@property (nonatomic) BOOL checkingUpdate;
+@property (nonatomic) BOOL downloadingUpdate;
+@property (nonatomic) BOOL updateTapPending;
 @end
 
 @implementation SettingsViewController
@@ -4077,7 +4204,92 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     self.navigationItem.rightBarButtonItem = sig_bar_icon(@"plus", self, @selector(importCert));
 }
 
-- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; self.certs = sig_certs_load(); [self.table reloadData]; }
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    self.certs = sig_certs_load();
+    [self.table reloadData];
+    [self checkForUpdateSilently];
+}
+
+- (BOOL)updateAvailable {
+    return self.latestRelease && sig_ver_cmp(self.latestRelease.version, sig_app_version()) == NSOrderedDescending;
+}
+
+- (void)refreshUpdateBadge {
+    self.navigationController.tabBarItem.badgeValue = [self updateAvailable] ? @"1" : nil;
+    self.tabBarItem.badgeValue = [self updateAvailable] ? @"1" : nil;
+}
+
+- (void)checkForUpdateSilently {
+    if (self.checkingUpdate || self.downloadingUpdate) return;
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    if (g_sig_update_last_check > 0 && now - g_sig_update_last_check < 600) { [self refreshUpdateBadge]; return; }
+    self.checkingUpdate = YES;
+    [self.table reloadData];
+    sig_github_latest_release(^(SigGitHubRelease *rel, NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.checkingUpdate = NO;
+            if (!err && rel) {
+                self.latestRelease = rel;
+                g_sig_update_last_check = [NSDate.date timeIntervalSince1970];
+            }
+            [self refreshUpdateBadge];
+            [self.table reloadData];
+            if (self.updateTapPending) { self.updateTapPending = NO; [self onUpdateTap]; }
+        });
+    });
+}
+
+- (void)onUpdateTap {
+    if (self.downloadingUpdate) return;
+    if (self.checkingUpdate) { self.updateTapPending = YES; return; }
+    if ([self updateAvailable]) { [self downloadAndInstallUpdate]; return; }
+    self.checkingUpdate = YES;
+    [self.table reloadData];
+    sig_github_latest_release(^(SigGitHubRelease *rel, NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.checkingUpdate = NO;
+            if (err || !rel) {
+                [self.table reloadData];
+                sig_alert(self, T(@"Mise à jour de Sigilo"), [NSString stringWithFormat:T(@"Impossible de vérifier les mises à jour : %@"), err.localizedDescription ?: T(@"erreur inconnue")]);
+                return;
+            }
+            self.latestRelease = rel;
+            g_sig_update_last_check = [NSDate.date timeIntervalSince1970];
+            [self refreshUpdateBadge];
+            [self.table reloadData];
+            if (sig_ver_cmp(rel.version, sig_app_version()) == NSOrderedDescending) {
+                [self downloadAndInstallUpdate];
+            } else {
+                sig_alert(self, T(@"Sigilo est à jour"), [NSString stringWithFormat:T(@"Version %@ (dernière release GitHub : %@)."), sig_app_version(), rel.tag]);
+            }
+        });
+    });
+}
+
+- (void)downloadAndInstallUpdate {
+    SigGitHubRelease *rel = self.latestRelease;
+    if (!rel || self.downloadingUpdate) return;
+    self.downloadingUpdate = YES;
+    [self.table reloadData];
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:T(@"Mise à jour de Sigilo") message:[NSString stringWithFormat:T(@"Téléchargement de Sigilo %@…"), rel.version] preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:wait animated:YES completion:nil];
+    sig_github_download_ipa(rel, ^(NSString *path, NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.downloadingUpdate = NO;
+            [self.table reloadData];
+            if (err || !path.length) {
+                [wait dismissViewControllerAnimated:YES completion:^{
+                    sig_alert(self, T(@"Téléchargement échoué"), err.localizedDescription ?: T(@"erreur inconnue"));
+                }];
+                return;
+            }
+            [wait dismissViewControllerAnimated:YES completion:^{
+                [SigInstaller signAndInstall:path from:self];
+            }];
+        });
+    });
+}
 
 - (void)importCert {
     self.pendingP12 = nil; self.pendingProv = nil;
@@ -4192,11 +4404,17 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     });
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 0 ? T(@"Certificats") : (s == 1 ? T(@"Sauvegarde") : T(@"Infos")); }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
+    if (s == 0) return T(@"Certificats");
+    if (s == 1) return T(@"Sauvegarde");
+    if (s == 2) return T(@"Mise à jour de l'app");
+    return T(@"Infos");
+}
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
     if (s == 1) return 2;
-    if (s == 2) return 3;
+    if (s == 2) return 1;
+    if (s == 3) return 3;
     return self.certs.count ? (NSInteger)self.certs.count : 1;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -4227,6 +4445,25 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
         c.detailTextLabel.text = ip.row == 0 ? T(@"Préférences, applis suivies, sources et noms des certificats (sans secrets).") : T(@"Restaure les préférences, applis suivies et sources. Les certificats doivent être réimportés manuellement.");
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else if (ip.section == 2) {
+        c.imageView.image = [SigIconLoader tile:nil size:48 symbol:@"arrow.down.circle.fill"];
+        c.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        c.imageView.layer.cornerRadius = 12; c.imageView.layer.cornerCurve = kCACornerCurveContinuous; c.imageView.clipsToBounds = YES;
+        c.textLabel.text = T(@"Mettre à jour Sigilo");
+        c.textLabel.textColor = UIColor.labelColor;
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        NSString *cur = sig_app_version();
+        if (self.downloadingUpdate) {
+            c.detailTextLabel.text = [NSString stringWithFormat:T(@"Téléchargement de Sigilo %@…"), self.latestRelease.version ?: @""];
+        } else if (self.checkingUpdate) {
+            c.detailTextLabel.text = T(@"Recherche de mise à jour…");
+        } else if ([self updateAvailable]) {
+            c.detailTextLabel.text = [NSString stringWithFormat:T(@"Mise à jour disponible : %@ → %@"), cur, self.latestRelease.tag ?: self.latestRelease.version];
+        } else if (self.latestRelease) {
+            c.detailTextLabel.text = [NSString stringWithFormat:T(@"Sigilo %@ • à jour"), cur];
+        } else {
+            c.detailTextLabel.text = [NSString stringWithFormat:T(@"Version %@ • vérifier sur GitHub"), cur];
+        }
+    } else if (ip.section == 3) {
         c.imageView.image = [SigIconLoader tile:nil size:48 symbol:(ip.row == 0 ? @"info.circle.fill" : (ip.row == 1 ? @"externaldrive.fill" : @"globe"))];
         c.imageView.contentMode = UIViewContentModeScaleAspectFit;
         c.imageView.layer.cornerRadius = 12; c.imageView.layer.cornerCurve = kCACornerCurveContinuous; c.imageView.clipsToBounds = YES;
@@ -4252,7 +4489,11 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
         if (ip.row == 0) [self exportConfig]; else [self importConfig];
         return;
     }
-    if (ip.section == 2 && ip.row == 0) {
+    if (ip.section == 2) {
+        [self onUpdateTap];
+        return;
+    }
+    if (ip.section == 3 && ip.row == 0) {
         NSString *diag = nil;
         NSArray *inst = sig_installed_apps(&diag);
         NSDictionary *sets = sig_installed_sets();
@@ -4268,7 +4509,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
         [self presentViewController:a animated:YES completion:nil];
         return;
     }
-    if (ip.section == 2 && ip.row == 2) {
+    if (ip.section == 3 && ip.row == 2) {
         UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Langue") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
         NSArray *codes = @[@"en", @"fr", @"es"];
         NSArray *names = @[@"English", @"Français", @"Español"];
