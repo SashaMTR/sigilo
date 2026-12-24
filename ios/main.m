@@ -2061,13 +2061,14 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     if (!wait) [vc presentViewController:spinner animated:YES completion:nil];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSString *work = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"sig-meta-%@", NSUUID.UUID.UUIDString]];
-        NSString *ident = nil, *ver = @"1.0", *title = nil;
+        NSString *ident = nil, *ver = @"1.0", *build = nil, *title = nil;
         if (sig_unzip(ipaPath.UTF8String, work.UTF8String) == 0) {
             NSString *app = sig_find_app(work);
             if (app) {
                 NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[app stringByAppendingPathComponent:@"Info.plist"]];
                 ident = info[@"CFBundleIdentifier"];
                 ver = info[@"CFBundleShortVersionString"] ?: info[@"CFBundleVersion"] ?: @"1.0";
+                build = info[@"CFBundleVersion"] ?: ver;
                 title = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: info[@"CFBundleExecutable"];
             }
         }
@@ -2110,7 +2111,8 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
             g_pending_replace_old = nil;
         }
         if (ident.length && ![ident isEqualToString:@"com.unknown.app"]) sig_tracked_set(ident, title, ver, nil);
-        sig_log_crash([NSString stringWithFormat:@"INSTALL meta ident=%@ ver=%@ title=%@", ident, ver, title]);
+        NSString *manifestVer = build.length ? build : ver;
+        sig_log_crash([NSString stringWithFormat:@"INSTALL meta ident=%@ ver=%@ build=%@ manifest=%@ title=%@", ident, ver, build ?: @"-", manifestVer, title]);
         char localIpa[512] = {0};
         int rc = sig_ota_start(ipaPath.UTF8String, ident.UTF8String, ver.UTF8String, title.UTF8String, localIpa, sizeof localIpa);
         NSString *localURL = rc == 0 ? [NSString stringWithUTF8String:localIpa] : nil;
@@ -2124,7 +2126,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
             comp.queryItems = @[
                 [NSURLQueryItem queryItemWithName:@"bundleid" value:ident],
                 [NSURLQueryItem queryItemWithName:@"name" value:title],
-                [NSURLQueryItem queryItemWithName:@"version" value:ver],
+                [NSURLQueryItem queryItemWithName:@"version" value:manifestVer],
                 [NSURLQueryItem queryItemWithName:@"fetchurl" value:localURL],
             ];
             plistURL = comp.URL;
