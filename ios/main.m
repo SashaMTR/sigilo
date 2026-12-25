@@ -4103,10 +4103,23 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
         if (!bid.length) continue;
         NSNumber *pi = pos[bid.lowercaseString];
         if (pi) {
-            // Info from installing through Sigilo (exact mod name/version) takes precedence over detection.
+            // Info from installing through Sigilo (exact mod name/version) takes precedence over detection,
+            // unless the app on the iPhone is actually newer (updated outside Sigilo, stale tracked version).
             NSMutableDictionary *m = [allInst[pi.unsignedIntegerValue] mutableCopy];
+            NSString *dv = allInst[pi.unsignedIntegerValue][@"version"] ?: @"";
+            NSString *tv = tr[@"version"] ?: @"";
             if ([tr[@"name"] length]) m[@"name"] = tr[@"name"];
-            if ([tr[@"version"] length]) m[@"version"] = tr[@"version"];
+            if (tv.length) {
+                if (dv.length && sig_ver_cmp(dv, tv) == NSOrderedDescending) {
+                    m[@"version"] = dv;
+                    sig_tracked_set(bid, tr[@"name"], dv, tr[@"iconURL"]);
+                    sig_log_crash([NSString stringWithFormat:@"TRACKED version mise a jour %@ %@ -> %@", bid, tv, dv]);
+                } else {
+                    m[@"version"] = tv;
+                }
+            } else if (dv.length) {
+                m[@"version"] = dv;
+            }
             if ([tr[@"iconURL"] length]) m[@"iconURL"] = tr[@"iconURL"];
             if ([tr[@"sourceName"] length]) m[@"sourceName"] = tr[@"sourceName"];
             allInst[pi.unsignedIntegerValue] = m;
