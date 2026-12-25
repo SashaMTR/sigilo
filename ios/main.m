@@ -2412,7 +2412,7 @@ static void sig_sign_zip_cb(void *ctx, double f) {
                 out = [sig_docs(@"Signes") stringByAppendingPathComponent:sig_safe(base)];
                 [fm removeItemAtPath:out error:nil];
                 void (^zipB)(double) = [^(double f){ rep(f); } copy];
-                if (sig_zip_dir_progress(work.UTF8String, out.UTF8String, sig_sign_zip_cb, (__bridge void *)zipB) != 0) { err = T(@"Création de l'IPA signée échouée"); out = nil; }
+                if (sig_zip_dir_progress_src(work.UTF8String, out.UTF8String, ipaPath.UTF8String, sig_sign_zip_cb, (__bridge void *)zipB) != 0) { err = T(@"Création de l'IPA signée échouée"); out = nil; }
             }
         }
         [fm removeItemAtPath:work error:nil];

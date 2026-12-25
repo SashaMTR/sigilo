@@ -33,59 +33,154 @@ static void report(sig_progress_fn fn, void *ctx, double f) {
     fn(ctx, f);
 }
 
+typedef struct {
+    const char *zip_path;
+    const char *dest_dir;
+    int nthreads;
+    uint64_t total;
+    uint64_t done;
+    int rc;
+    pthread_mutex_t mu;
+    sig_progress_fn fn;
+    void *ctx;
+} ujob;
+
+typedef struct { ujob *job; int slot; } uslot;
+
+static void *unzip_worker(void *arg) {
+    uslot *us = (uslot *)arg;
+    ujob *j = us->job;
+    int slot = us->slot;
+    free(us);
+    unzFile uf = unzOpen(j->zip_path);
+    if (!uf) {
+        pthread_mutex_lock(&j->mu);
+        if (!j->rc) j->rc = -1;
+        pthread_mutex_unlock(&j->mu);
+        return NULL;
+    }
+    unsigned char *buf = malloc(262144);
+    size_t idx = 0;
+    if (unzGoToFirstFile(uf) == UNZ_OK) {
+        do {
+            if ((int)(idx % (size_t)j->nthreads) != slot) { idx++; continue; }
+            idx++;
+            pthread_mutex_lock(&j->mu);
+            int abort = j->rc != 0;
+            pthread_mutex_unlock(&j->mu);
+            if (abort) break;
+            char name[2048];
+            unz_file_info fi;
+            memset(&fi, 0, sizeof(fi));
+            if (unzGetCurrentFileInfo(uf, &fi, name, sizeof(name), NULL, 0, NULL, 0) != UNZ_OK) {
+                pthread_mutex_lock(&j->mu); if (!j->rc) j->rc = -4; pthread_mutex_unlock(&j->mu);
+                break;
+            }
+            if (strstr(name, "..") || name[0] == '/') continue;
+            char out[4096];
+            if (snprintf(out, sizeof(out), "%s/%s", j->dest_dir, name) >= (int)sizeof(out)) {
+                pthread_mutex_lock(&j->mu); if (!j->rc) j->rc = -5; pthread_mutex_unlock(&j->mu);
+                break;
+            }
+            size_t len = strlen(name);
+            if (len && name[len - 1] == '/') {
+                if (mkdirs(out) != 0) {
+                    pthread_mutex_lock(&j->mu); if (!j->rc) j->rc = -6; pthread_mutex_unlock(&j->mu);
+                    break;
+                }
+                continue;
+            }
+            char *slash = strrchr(out, '/');
+            if (slash) {
+                *slash = 0;
+                if (mkdirs(out) != 0) {
+                    pthread_mutex_lock(&j->mu); if (!j->rc) j->rc = -7; pthread_mutex_unlock(&j->mu);
+                    break;
+                }
+                *slash = '/';
+            }
+            int rc = 0;
+            if (!buf || unzOpenCurrentFile(uf) != UNZ_OK) rc = -8;
+            FILE *f = rc ? NULL : fopen(out, "wb");
+            if (!rc && !f) { unzCloseCurrentFile(uf); rc = -9; }
+            int got = 0;
+            while (!rc && (got = unzReadCurrentFile(uf, buf, 262144)) > 0) {
+                if (fwrite(buf, 1, (size_t)got, f) != (size_t)got) { rc = -10; break; }
+                pthread_mutex_lock(&j->mu);
+                j->done += (uint64_t)got;
+                uint64_t d = j->done, tot = j->total;
+                pthread_mutex_unlock(&j->mu);
+                if (tot) report(j->fn, j->ctx, (double)d / (double)tot);
+            }
+            if (!rc && got < 0) rc = -11;
+            if (f) fclose(f);
+            if (!rc || rc == -10 || rc == -11) unzCloseCurrentFile(uf);
+            if (rc) {
+                pthread_mutex_lock(&j->mu); if (!j->rc) j->rc = rc; pthread_mutex_unlock(&j->mu);
+                break;
+            }
+            mode_t mode = (mode_t)((fi.external_fa >> 16) & 0xFFFF);
+            if (mode) chmod(out, mode & 0777);
+            else if (strstr(name, "Payload/") && strchr(name, '/')) {
+                const char *rest = strstr(name, ".app/");
+                if (rest && !strchr(rest + 5, '/') && !strstr(rest + 5, ".dylib")) chmod(out, 0755);
+            }
+        } while (unzGoToNextFile(uf) == UNZ_OK);
+    }
+    free(buf);
+    unzClose(uf);
+    return NULL;
+}
+
 int sig_unzip_progress(const char *zip_path, const char *dest_dir, sig_progress_fn fn, void *ctx) {
     unzFile uf = unzOpen(zip_path);
     if (!uf) return -1;
     if (mkdirs(dest_dir) != 0) { unzClose(uf); return -2; }
-    int rc = 0;
     if (unzGoToFirstFile(uf) != UNZ_OK) { unzClose(uf); return -3; }
     uint64_t total = 0;
+    size_t entries = 0;
     do {
         unz_file_info fi;
         memset(&fi, 0, sizeof(fi));
         if (unzGetCurrentFileInfo(uf, &fi, NULL, 0, NULL, 0, NULL, 0) != UNZ_OK) break;
         total += (uint64_t)fi.uncompressed_size;
-    } while (unzGoToNextFile(uf) == UNZ_OK);
-    if (unzGoToFirstFile(uf) != UNZ_OK) { unzClose(uf); return -3; }
-    uint64_t done = 0;
-    report(fn, ctx, 0);
-    do {
-        char name[2048];
-        unz_file_info fi;
-        memset(&fi, 0, sizeof(fi));
-        if (unzGetCurrentFileInfo(uf, &fi, name, sizeof(name), NULL, 0, NULL, 0) != UNZ_OK) { rc = -4; break; }
-        if (strstr(name, "..") || name[0] == '/') continue;
-        char out[4096];
-        if (snprintf(out, sizeof(out), "%s/%s", dest_dir, name) >= (int)sizeof(out)) { rc = -5; break; }
-        size_t len = strlen(name);
-        if (len && name[len - 1] == '/') {
-            if (mkdirs(out) != 0) { rc = -6; break; }
-            continue;
-        }
-        char *slash = strrchr(out, '/');
-        if (slash) { *slash = 0; if (mkdirs(out) != 0) { rc = -7; break; } *slash = '/'; }
-        if (unzOpenCurrentFile(uf) != UNZ_OK) { rc = -8; break; }
-        FILE *f = fopen(out, "wb");
-        if (!f) { unzCloseCurrentFile(uf); rc = -9; break; }
-        unsigned char buf[65536];
-        int got;
-        while ((got = unzReadCurrentFile(uf, buf, sizeof(buf))) > 0) {
-            if (fwrite(buf, 1, (size_t)got, f) != (size_t)got) { rc = -10; break; }
-            done += (uint64_t)got;
-            if (total) report(fn, ctx, (double)done / (double)total);
-        }
-        if (got < 0) rc = -11;
-        fclose(f);
-        unzCloseCurrentFile(uf);
-        if (rc) break;
-        mode_t mode = (mode_t)((fi.external_fa >> 16) & 0xFFFF);
-        if (mode) chmod(out, mode & 0777);
-        else if (strstr(name, "Payload/") && strchr(name, '/')) {
-            const char *rest = strstr(name, ".app/");
-            if (rest && !strchr(rest + 5, '/') && !strstr(rest + 5, ".dylib")) chmod(out, 0755);
-        }
+        entries++;
     } while (unzGoToNextFile(uf) == UNZ_OK);
     unzClose(uf);
+    report(fn, ctx, 0);
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    int nt = (int)(ncpu > 0 ? ncpu : 1);
+    if (nt > 8) nt = 8;
+    if ((size_t)nt > entries) nt = (int)(entries ? entries : 1);
+    if (total < (2ULL << 20)) nt = 1; // tiny IPA: threads not worth it
+    ujob job;
+    memset(&job, 0, sizeof job);
+    job.zip_path = zip_path;
+    job.dest_dir = dest_dir;
+    job.nthreads = nt;
+    job.total = total;
+    job.fn = fn;
+    job.ctx = ctx;
+    pthread_mutex_init(&job.mu, NULL);
+    if (nt == 1) {
+        uslot *us = malloc(sizeof *us);
+        if (us) { us->job = &job; us->slot = 0; unzip_worker(us); }
+        else { pthread_mutex_lock(&job.mu); job.rc = -12; pthread_mutex_unlock(&job.mu); }
+    } else {
+        pthread_t threads[8];
+        int started = 0;
+        for (int i = 0; i < nt; i++) {
+            uslot *us = malloc(sizeof *us);
+            if (!us) { pthread_mutex_lock(&job.mu); if (!job.rc) job.rc = -12; pthread_mutex_unlock(&job.mu); break; }
+            us->job = &job; us->slot = i;
+            pthread_t th;
+            if (pthread_create(&th, NULL, unzip_worker, us) == 0) threads[started++] = th;
+            else { free(us); pthread_mutex_lock(&job.mu); if (!job.rc) job.rc = -12; pthread_mutex_unlock(&job.mu); break; }
+        }
+        for (int i = 0; i < started; i++) pthread_join(threads[i], NULL);
+    }
+    pthread_mutex_destroy(&job.mu);
+    int rc = job.rc;
     if (!rc) report(fn, ctx, 1);
     return rc;
 }
@@ -143,6 +238,10 @@ typedef struct {
     size_t task_start;
     size_t task_count;
     uint32_t crc;
+    int use_raw;
+    uint64_t r_off;
+    uint32_t r_crc, r_csize, r_usize;
+    uint16_t r_method;
 } zentry;
 
 typedef struct {
@@ -415,25 +514,142 @@ static void free_zlist(zlist *z) {
     memset(z, 0, sizeof *z);
 }
 
-int sig_zip_dir_progress(const char *base_dir, const char *out_zip, sig_progress_fn fn, void *ctx) {
+
+static uint16_t rd16(const unsigned char *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static uint32_t rd32(const unsigned char *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+typedef struct { char *name; uint64_t off; uint32_t crc, csize, usize; uint16_t method; } zrawent;
+typedef struct { zrawent *v; size_t n; int fd; } zrawmap;
+
+static int raw_cmp(const void *a, const void *b) {
+    return strcmp(((const zrawent *)a)->name, ((const zrawent *)b)->name);
+}
+static void raw_free(zrawmap *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->n; i++) free(m->v[i].name);
+    free(m->v);
+    if (m->fd >= 0) close(m->fd);
+    memset(m, 0, sizeof *m);
+    m->fd = -1;
+}
+static int raw_load(zrawmap *m, const char *path) {
+    memset(m, 0, sizeof *m);
+    m->fd = -1;
+    if (!path || !*path) return -1;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    off_t sz = lseek(fd, 0, SEEK_END);
+    if (sz < 22) { close(fd); return -1; }
+    size_t tail = sz < 70000 ? (size_t)sz : 70000;
+    unsigned char *tb = malloc(tail);
+    unsigned char *cd = NULL;
+    if (!tb || pread(fd, tb, tail, sz - (off_t)tail) != (ssize_t)tail) { free(tb); close(fd); return -1; }
+    ssize_t eo = -1;
+    for (ssize_t i = (ssize_t)tail - 22; i >= 0; i--) {
+        if (rd32(tb + i) == 0x06054b50) { eo = i; break; }
+    }
+    if (eo < 0) { free(tb); close(fd); return -1; }
+    uint32_t cd_size = rd32(tb + eo + 12), cd_off = rd32(tb + eo + 16);
+    uint16_t count = rd16(tb + eo + 10);
+    free(tb);
+    if (cd_size == 0xFFFFFFFFu || cd_off == 0xFFFFFFFFu || cd_size == 0 || cd_size > (1u << 28)) { close(fd); return -1; }
+    cd = malloc(cd_size);
+    if (!cd || pread(fd, cd, cd_size, (off_t)cd_off) != (ssize_t)cd_size) { free(cd); close(fd); return -1; }
+    zrawmap tmp; memset(&tmp, 0, sizeof tmp); tmp.fd = -1;
+    size_t cap = count ? count : 64;
+    tmp.v = calloc(cap, sizeof *tmp.v);
+    size_t pos = 0;
+    if (tmp.v) {
+        for (uint16_t i = 0; i < count; i++) {
+            if (pos + 46 > cd_size || rd32(cd + pos) != 0x02014b50) break;
+            const unsigned char *p = cd + pos;
+            uint16_t flags = rd16(p + 8), method = rd16(p + 10);
+            uint32_t crc = rd32(p + 16), csize = rd32(p + 20), usize = rd32(p + 24);
+            uint16_t nlen = rd16(p + 28), elen = rd16(p + 30), clen = rd16(p + 32);
+            uint32_t lo = rd32(p + 42);
+            if (pos + 46 + (size_t)nlen + elen + clen > cd_size) break;
+            if (!(flags & 1) && (method == 8 || method == 0) &&
+                csize != 0xFFFFFFFFu && usize != 0xFFFFFFFFu && lo != 0xFFFFFFFFu && nlen > 0) {
+                unsigned char lh[30];
+                if (pread(fd, lh, 30, (off_t)lo) == 30 && rd32(lh) == 0x04034b50) {
+                    uint16_t ln = rd16(lh + 26), le = rd16(lh + 28);
+                    char *nm = malloc((size_t)nlen + 1);
+                    if (nm) {
+                        memcpy(nm, p + 46, nlen); nm[nlen] = 0;
+                        if (tmp.n == cap) { cap *= 2; zrawent *nv = realloc(tmp.v, cap * sizeof *nv); if (!nv) { free(nm); break; } tmp.v = nv; }
+                        zrawent *z = &tmp.v[tmp.n++];
+                        z->name = nm; z->off = (uint64_t)lo + 30 + ln + le;
+                        z->crc = crc; z->csize = csize; z->usize = usize; z->method = method;
+                    }
+                }
+            }
+            pos += 46 + (size_t)nlen + elen + clen;
+        }
+        if (tmp.n > 1) qsort(tmp.v, tmp.n, sizeof *tmp.v, raw_cmp);
+    }
+    free(cd);
+    if (!tmp.v) { close(fd); return -1; }
+    tmp.fd = fd;
+    *m = tmp;
+    return 0;
+}
+static const zrawent *raw_find(const zrawmap *m, const char *name) {
+    if (!m || !m->v || !m->n) return NULL;
+    zrawent key; key.name = (char *)name;
+    return (const zrawent *)bsearch(&key, m->v, m->n, sizeof *m->v, raw_cmp);
+}
+static int is_macho_file(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    unsigned char m[4] = {0};
+    ssize_t n = pread(fd, m, 4, 0);
+    close(fd);
+    if (n != 4) return 0;
+    uint32_t v = rd32(m);
+    return v == 0xfeedfaceu || v == 0xcefaedfeu || v == 0xfeedfacfu ||
+           v == 0xcffaedfeu || v == 0xcafebabeu || v == 0xbebafecau;
+}
+int sig_zip_dir_progress_src(const char *base_dir, const char *out_zip, const char *src_zip, sig_progress_fn fn, void *ctx) {
     zlist z;
     memset(&z, 0, sizeof z);
     if (collect_entries(&z, base_dir) != 0 || z.n == 0 || z.n > 65535) {
         free_zlist(&z);
         return -1;
     }
+    zrawmap rmap;
+    memset(&rmap, 0, sizeof rmap);
+    rmap.fd = -1;
+    int have_raw = (src_zip && *src_zip && raw_load(&rmap, src_zip) == 0);
     uint64_t total_bytes = 0;
     for (size_t i = 0; i < z.n; i++) {
         zentry *e = &z.items[i];
         if (e->is_dir) continue;
-        if (e->usize >= 0xFFFFFFFFULL) { free_zlist(&z); return -2; }
+        if (e->usize >= 0xFFFFFFFFULL) { raw_free(&rmap); free_zlist(&z); return -2; }
+        if (have_raw) {
+            const char *base = strrchr(e->rel, '/');
+            base = base ? base + 1 : e->rel;
+            if (strcmp(base, "Info.plist") && strcmp(base, "CodeResources") &&
+                strcmp(base, "embedded.mobileprovision") && !strstr(e->rel, "_CodeSignature/")) {
+                const zrawent *re = raw_find(&rmap, e->rel);
+                if (re && re->usize == e->usize && !is_macho_file(e->full)) {
+                    e->use_raw = 1;
+                    e->r_off = re->off; e->r_crc = re->crc; e->r_csize = re->csize;
+                    e->r_usize = re->usize; e->r_method = re->method;
+                    e->task_start = z.ntasks; e->task_count = 0;
+                    total_bytes += e->usize;
+                    continue;
+                }
+            }
+        }
         e->task_start = z.ntasks;
         uint64_t off = 0;
         if (e->usize == 0) {
             ztask t;
             memset(&t, 0, sizeof t);
             t.entry_idx = i; t.off = 0; t.len = 0; t.last = 1;
-            if (ztask_push(&z, t) != 0) { free_zlist(&z); return -1; }
+            if (ztask_push(&z, t) != 0) { raw_free(&rmap); free_zlist(&z); return -1; }
         } else {
             while (off < e->usize) {
                 uint64_t len = e->usize - off;
@@ -441,7 +657,7 @@ int sig_zip_dir_progress(const char *base_dir, const char *out_zip, sig_progress
                 ztask t;
                 memset(&t, 0, sizeof t);
                 t.entry_idx = i; t.off = off; t.len = len; t.last = (off + len >= e->usize);
-                if (ztask_push(&z, t) != 0) { free_zlist(&z); return -1; }
+                if (ztask_push(&z, t) != 0) { raw_free(&rmap); free_zlist(&z); return -1; }
                 off += len;
             }
         }
@@ -471,6 +687,7 @@ int sig_zip_dir_progress(const char *base_dir, const char *out_zip, sig_progress
     if (!out) {
         pthread_mutex_destroy(&job.mu);
         pthread_cond_destroy(&job.cv);
+        raw_free(&rmap);
         free_zlist(&z);
         return -1;
     }
@@ -501,6 +718,36 @@ int sig_zip_dir_progress(const char *base_dir, const char *out_zip, sig_progress
                 c->time = e->dos_time; c->date = e->dos_date;
                 c->ext_fa = e->ext_fa; c->name = e->rel;
                 offset += 30 + (uint32_t)nl;
+            } else if (e->use_raw) {
+                uint32_t cs = e->r_csize, us = e->r_usize, crc = e->r_crc;
+                size_t nl = strlen(e->rel);
+                if (put32(out, 0x04034b50) || put16(out, 20) || put16(out, 0) || put16(out, e->r_method) ||
+                    put16(out, e->dos_time) || put16(out, e->dos_date) || put32(out, crc) ||
+                    put32(out, cs) || put32(out, us) || put16(out, (uint16_t)nl) || put16(out, 0) ||
+                    fwrite(e->rel, 1, nl, out) != nl) { rc = -2; break; }
+                uint64_t left = cs, ro = e->r_off;
+                unsigned char *cbuf = malloc(262144);
+                while (left > 0 && cbuf) {
+                    size_t want = left > 262144 ? 262144 : (size_t)left;
+                    ssize_t got = pread(rmap.fd, cbuf, want, (off_t)ro);
+                    if (got <= 0) { rc = -4; break; }
+                    if (fwrite(cbuf, 1, (size_t)got, out) != (size_t)got) { rc = -2; break; }
+                    ro += (uint64_t)got; left -= (uint64_t)got;
+                }
+                free(cbuf);
+                if (left > 0 && !rc) rc = -4;
+                if (rc) break;
+                pthread_mutex_lock(&job.mu);
+                job.done_bytes += us;
+                uint64_t d = job.done_bytes, tot = job.total_bytes;
+                pthread_mutex_unlock(&job.mu);
+                if (tot) report(fn, ctx, (double)d / (double)tot);
+                zcentral *c = &cd[cdn++];
+                memset(c, 0, sizeof *c);
+                c->crc = crc; c->csize = cs; c->usize = us; c->method = e->r_method;
+                c->time = e->dos_time; c->date = e->dos_date; c->offset = offset;
+                c->ext_fa = e->ext_fa; c->name = e->rel;
+                offset += 30 + (uint32_t)nl + cs;
             } else {
                 pthread_mutex_lock(&job.mu);
                 int all_done = 0;
@@ -577,10 +824,15 @@ int sig_zip_dir_progress(const char *base_dir, const char *out_zip, sig_progress
     if (fclose(out) != 0 && !rc) rc = -2;
     if (rc) unlink(out_zip);
     else report(fn, ctx, 1);
+    raw_free(&rmap);
     free_zlist(&z);
     pthread_mutex_destroy(&job.mu);
     pthread_cond_destroy(&job.cv);
     return rc;
+}
+
+int sig_zip_dir_progress(const char *base_dir, const char *out_zip, sig_progress_fn fn, void *ctx) {
+    return sig_zip_dir_progress_src(base_dir, out_zip, NULL, fn, ctx);
 }
 
 int sig_zip_dir(const char *base_dir, const char *out_zip) {
