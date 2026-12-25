@@ -1309,17 +1309,23 @@ static NSDate *sig_parse_date(const char *s) {
     if (!s || !*s) return nil;
     NSString *str = [NSString stringWithUTF8String:s];
     if (!str.length) return nil;
-    // Reused formatters (created once): sig_parse_date is only called on sig_parse_queue.
-    static NSISO8601DateFormatter *f; static NSDateFormatter *df; static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    // Per-thread formatters: dates are parsed lazily (main thread sort or detail view).
+    NSMutableDictionary *td = [NSThread currentThread].threadDictionary;
+    NSISO8601DateFormatter *f = td[@"sig.iso.frac"];
+    NSISO8601DateFormatter *f2 = td[@"sig.iso.plain"];
+    NSDateFormatter *df = td[@"sig.datefmt"];
+    if (!f) {
         f = [[NSISO8601DateFormatter alloc] init];
+        f.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
+        f2 = [[NSISO8601DateFormatter alloc] init];
+        f2.formatOptions = NSISO8601DateFormatWithInternetDateTime;
         df = [[NSDateFormatter alloc] init];
         df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
         df.dateFormat = @"yyyy-MM-dd";
-    });
-    f.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
+        td[@"sig.iso.frac"] = f; td[@"sig.iso.plain"] = f2; td[@"sig.datefmt"] = df;
+    }
     NSDate *d = [f dateFromString:str];
-    if (!d) { f.formatOptions = NSISO8601DateFormatWithInternetDateTime; d = [f dateFromString:str]; }
+    if (!d) d = [f2 dateFromString:str];
     if (!d) d = [df dateFromString:str];
     if (!d) {
         double t = str.doubleValue;
@@ -1414,9 +1420,16 @@ static NSDate *sig_parse_date(const char *s) {
 
 @interface SigApp : NSObject
 @property (nonatomic, copy) NSString *name, *bundleId, *version, *developer, *iconURL, *downloadURL, *sourceName;
-@property (nonatomic, strong) NSDate *date;
+@property (nonatomic, copy) NSString *dateRaw, *bundleIdLower, *sortKey, *groupKey;
+@property (nonatomic, strong, readonly) NSDate *date;
 @end
-@implementation SigApp
+@implementation SigApp {
+    NSDate *_dateParsed;
+}
+- (NSDate *)date {
+    if (!_dateParsed && self.dateRaw.length) _dateParsed = sig_parse_date(self.dateRaw.UTF8String);
+    return _dateParsed;
+}
 @end
 
 // One row of the Sources list: a single app or several variants
@@ -1457,37 +1470,40 @@ static NSString *sig_parse_cache_key(NSData *body, NSString *sourceName) {
     if (!body.length) return nil;
     return [NSString stringWithFormat:@"%@|%lu|%llx", sourceName ?: @"", (unsigned long)body.length, (unsigned long long)sig_data_hash(body)];
 }
-static NSArray<SigApp *> *sig_parse_cache_hit(NSData *body, NSString *sourceName) {
-    NSString *key = sig_parse_cache_key(body, sourceName);
-    if (!key) return nil;
-    @synchronized([SigApp class]) {
-        return g_sig_parse_cache ? g_sig_parse_cache[key] : nil;
-    }
-}
 static NSArray<SigApp *> *sig_parse_apps(NSData *body, NSString *sourceName) {
     if (!body.length) return @[];
     NSString *key = sig_parse_cache_key(body, sourceName);
-    NSArray *hit = sig_parse_cache_hit(body, sourceName);
-    if (hit) return hit;
+    if (key) {
+        @synchronized([SigApp class]) {
+            NSArray *hit = g_sig_parse_cache ? g_sig_parse_cache[key] : nil;
+            if (hit) return hit;
+        }
+    }
     char *dec = k2_decode_any(body.bytes, body.length);
     if (!dec) return @[];
     int c = k2_repo_parse(dec, strlen(dec));
     NSMutableArray<SigApp *> *list = [NSMutableArray arrayWithCapacity:(NSUInteger)c];
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSLocale *posix = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
     for (int i = 0; i < c; i++) {
         SigApp *a = [[SigApp alloc] init];
         const char *v;
         v = k2_app_get(i, "bundleIdentifier"); a.bundleId = v ? [NSString stringWithUTF8String:v] : @"";
         v = k2_app_get(i, "name");
-        NSString *nm = v ? [[NSString stringWithUTF8String:v] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+        NSString *nm = v ? [[NSString stringWithUTF8String:v] stringByTrimmingCharactersInSet:ws] : @"";
         if (!nm.length) nm = a.bundleId.length ? a.bundleId : @"?";
         a.name = nm;
+        a.bundleIdLower = a.bundleId.length ? a.bundleId.lowercaseString : @"";
+        a.sortKey = [nm stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:posix].lowercaseString;
         v = k2_app_get(i, "version"); a.version = v ? [NSString stringWithUTF8String:v] : @"";
         v = k2_app_get(i, "developerName"); if (!v) v = k2_app_get(i, "developer");
         a.developer = v ? [NSString stringWithUTF8String:v] : @"";
         v = k2_app_get(i, "iconURL"); a.iconURL = v ? [NSString stringWithUTF8String:v] : @"";
         v = k2_app_get(i, "downloadURL"); a.downloadURL = v ? [NSString stringWithUTF8String:v] : @"";
-        v = k2_app_get(i, "versionDate"); a.date = sig_parse_date(v);
+        v = k2_app_get(i, "versionDate"); if (v && *v) a.dateRaw = [NSString stringWithUTF8String:v];
         a.sourceName = sourceName;
+        if (a.bundleId.length && sourceName.length)
+            a.groupKey = [NSString stringWithFormat:@"%@|%@|%@", sourceName, a.bundleId, a.version ?: @""];
         [list addObject:a];
     }
     k2_free(dec);
@@ -1875,24 +1891,25 @@ static BOOL sig_matches_tracked(SigApp *a, NSDictionary *tr) {
 static BOOL sig_app_is_installed(SigApp *a, NSDictionary *sets) {
     NSSet *bids = sets[@"bids"], *names = sets[@"names"];
     NSDictionary *tracked = sets[@"tracked"] ?: @{};
-    NSString *b = a.bundleId.lowercaseString ?: @"";
+    NSString *b = a.bundleIdLower ?: @"";
     if (b.length) {
         NSDictionary *replaced = sig_replaced_all();
         NSString *nb = replaced[b];
-        NSMutableArray<NSString *> *cand = [NSMutableArray arrayWithObject:b];
         NSString *al = sig_bundle_alias(b);
-        if (al.length) [cand addObject:al.lowercaseString];
-        if (nb.length) [cand addObject:nb];
-        for (NSString *ib in bids) {
-            NSString *ia = sig_bundle_alias(ib);
-            if (ia.length && [ia.lowercaseString isEqualToString:b]) [cand addObject:ib];
-        }
+        NSString *alink = al.length ? al.lowercaseString : nil;
         BOOL bidHit = NO;
-        for (NSString *cb in cand) {
-            if (![bids containsObject:cb]) continue;
-            bidHit = YES;
-            NSDictionary *tr = tracked[cb];
-            if (sig_matches_tracked(a, tr)) return YES;
+        if ([bids containsObject:b]) { bidHit = YES; if (sig_matches_tracked(a, tracked[b])) return YES; }
+        if (alink.length && [bids containsObject:alink]) { bidHit = YES; if (sig_matches_tracked(a, tracked[alink])) return YES; }
+        if (nb.length && [bids containsObject:nb]) { bidHit = YES; if (sig_matches_tracked(a, tracked[nb])) return YES; }
+        if (!bidHit) {
+            for (NSString *ib in bids) {
+                NSString *ia = sig_bundle_alias(ib);
+                if (ia.length && [ia.lowercaseString isEqualToString:b]) {
+                    bidHit = YES;
+                    if (sig_matches_tracked(a, tracked[ib])) return YES;
+                    break;
+                }
+            }
         }
         if (bidHit) return NO; // bundle id installed but another variant/mod: not installed
         if (![b hasPrefix:@"com.unknown."]) return NO; // usable bundle id: the name alone is not enough
@@ -1907,6 +1924,12 @@ static BOOL sig_app_is_installed(SigApp *a, NSDictionary *sets) {
         if (tv.length && av.length && ![tv isEqualToString:av]) return NO;
     }
     return YES;
+}
+// O(1) pre-check: true if the app could be installed according to the installed set.
+static BOOL sig_app_maybe_installed(SigApp *a, NSSet *fastBids) {
+    NSString *b = a.bundleIdLower ?: @"";
+    if (!b.length || [b hasPrefix:@"com.unknown."]) return YES;
+    return [fastBids containsObject:b];
 }
 // A bundle id replaced by an update (e.g. signing renames the bundle id):
 // the old app may remain installed, we no longer want to propose it for update.
@@ -2894,6 +2917,16 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
 
 - (void)applyFilters {
     if (!self.installedSets) self.installedSets = sig_installed_sets();
+    NSDictionary *sets = self.installedSets;
+    NSSet *bids = sets[@"bids"];
+    NSMutableSet<NSString *> *fastBids = [NSMutableSet setWithCapacity:bids.count * 2 + 4];
+    for (NSString *ib in bids) {
+        [fastBids addObject:ib];
+        NSString *al = sig_bundle_alias(ib);
+        if (al.length) [fastBids addObject:al.lowercaseString];
+    }
+    NSDictionary<NSString *, NSString *> *repl = sig_replaced_all();
+    for (NSString *old in repl) if ([bids containsObject:repl[old]]) [fastBids addObject:old];
     NSMutableArray<SigApp *> *out = [NSMutableArray array];
     NSString *q = self.query ?: @"";
     NSDate *cutoff = nil;
@@ -2904,7 +2937,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     for (SigApp *a in self.apps) {
         if (cutoff && (!a.date || [a.date compare:cutoff] == NSOrderedAscending)) continue;
         if (self.selectedSource && ![a.sourceName isEqualToString:self.selectedSource]) continue;
-        if (self.installedOnly && !sig_app_is_installed(a, self.installedSets)) continue;
+        if (self.installedOnly && (!sig_app_maybe_installed(a, fastBids) || !sig_app_is_installed(a, sets))) continue;
         if (q.length) {
             if (![a.name localizedCaseInsensitiveContainsString:q] &&
                 ![a.bundleId localizedCaseInsensitiveContainsString:q] &&
@@ -2916,10 +2949,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     NSMutableArray<SigRow *> *rows = [NSMutableArray array];
     NSMutableDictionary<NSString *, SigRow *> *byKey = [NSMutableDictionary dictionary];
     for (SigApp *a in out) {
-        NSString *key = nil;
-        if (a.bundleId.length && a.sourceName.length) {
-            key = [NSString stringWithFormat:@"%@|%@|%@", a.sourceName, a.bundleId, a.version ?: @""];
-        }
+        NSString *key = a.groupKey;
         SigRow *r = key ? byKey[key] : nil;
         if (r) {
             [r.apps addObject:a];
@@ -2929,7 +2959,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
             [rows addObject:r];
             if (key) byKey[key] = r;
         }
-        if (sig_app_is_installed(a, self.installedSets)) r.installed = YES;
+        if (!r.installed && sig_app_maybe_installed(a, fastBids) && sig_app_is_installed(a, sets)) r.installed = YES;
     }
     self.filtered = rows;
     NSString *sn = self.installedOnly ? T(@"Installées") : (self.selectedSource ?: T(@"Toutes les sources"));
@@ -2949,22 +2979,27 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     }
 }
 
+static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
+    const char *x = a.sortKey.UTF8String ?: "", *y = b.sortKey.UTF8String ?: "";
+    int c = strcmp(x, y);
+    return c < 0 ? NSOrderedAscending : c > 0 ? NSOrderedDescending : NSOrderedSame;
+}
 - (void)sortApps:(NSMutableArray<SigApp *> *)out {
     if (self.sortMode >= 2) {
         BOOL asc = self.sortMode == 3;
         [out sortUsingComparator:^NSComparisonResult(SigApp *a, SigApp *b) {
-            if (!a.date && !b.date) return [a.name localizedCaseInsensitiveCompare:b.name];
+            if (!a.date && !b.date) return sig_name_cmp(a, b);
             if (!a.date) return NSOrderedDescending;
             if (!b.date) return NSOrderedAscending;
             NSComparisonResult c = [a.date compare:b.date];
-            if (c == NSOrderedSame) return [a.name localizedCaseInsensitiveCompare:b.name];
+            if (c == NSOrderedSame) return sig_name_cmp(a, b);
             if (asc) return c;
             return c == NSOrderedAscending ? NSOrderedDescending : NSOrderedAscending;
         }];
     } else {
         BOOL desc = self.sortMode == 1;
         [out sortUsingComparator:^NSComparisonResult(SigApp *a, SigApp *b) {
-            NSComparisonResult c = [a.name localizedCaseInsensitiveCompare:b.name];
+            NSComparisonResult c = sig_name_cmp(a, b);
             return desc ? (c == NSOrderedAscending ? NSOrderedDescending : c == NSOrderedDescending ? NSOrderedAscending : c) : c;
         }];
     }

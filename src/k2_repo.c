@@ -299,18 +299,39 @@ const char *k2_repo_field(const char *key) {
 const char *k2_app_get(int i, const char *key) {
     if (i < 0 || i >= n_apps) return NULL;
     K2App *a = &apps[i];
-    if (!strcmp(key, "name")) return a->name;
-    if (!strcmp(key, "bundleIdentifier")) return a->bundle_id;
-    if (!strcmp(key, "developerName")) return a->developer;
-    if (!strcmp(key, "subtitle")) return a->subtitle;
-    if (!strcmp(key, "localizedDescription")) return a->desc;
-    if (!strcmp(key, "iconURL")) return a->icon_url;
-    if (!strcmp(key, "category")) return a->category;
-    if (!strcmp(key, "version")) return a->version;
-    if (!strcmp(key, "size")) { static char sb[24]; snprintf(sb, sizeof sb, "%lld", a->size); return sb; }
-    if (!strcmp(key, "buildVersion")) return a->build;
-    if (!strcmp(key, "versionDate")) return a->date;
-    if (!strcmp(key, "versionDescription")) return a->vdesc;
-    if (!strcmp(key, "downloadURL")) return a->download_url;
+    switch (strlen(key)) {
+    case 4:
+        if (!strcmp(key, "name")) return a->name;
+        if (!strcmp(key, "size")) { static char sb[24]; snprintf(sb, sizeof sb, "%lld", a->size); return sb; }
+        break;
+    case 7:
+        if (!strcmp(key, "iconURL")) return a->icon_url;
+        if (!strcmp(key, "version")) return a->version;
+        break;
+    case 8:
+        if (!strcmp(key, "subtitle")) return a->subtitle;
+        if (!strcmp(key, "category")) return a->category;
+        break;
+    case 11:
+        if (!strcmp(key, "versionDate")) return a->date;
+        if (!strcmp(key, "downloadURL")) return a->download_url;
+        break;
+    case 12:
+        if (!strcmp(key, "buildVersion")) return a->build;
+        break;
+    case 13:
+        if (!strcmp(key, "developerName")) return a->developer;
+        break;
+    case 16:
+        if (!strcmp(key, "bundleIdentifier")) return a->bundle_id;
+        break;
+    case 18:
+        if (!strcmp(key, "versionDescription")) return a->vdesc;
+        break;
+    case 20:
+        if (!strcmp(key, "localizedDescription")) return a->desc;
+        break;
+    default: break;
+    }
     return NULL;
 }
