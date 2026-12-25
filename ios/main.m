@@ -1470,6 +1470,20 @@ static NSString *sig_parse_cache_key(NSData *body, NSString *sourceName) {
     if (!body.length) return nil;
     return [NSString stringWithFormat:@"%@|%lu|%llx", sourceName ?: @"", (unsigned long)body.length, (unsigned long long)sig_data_hash(body)];
 }
+static BOOL sig_edge_ws(unichar c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0b || c == 0x0c || c == 0xa0;
+}
+// Diacritic-insensitive lowercase key: ASCII fast path (no ICU folding for most names).
+static NSString *sig_sort_key(NSString *nm) {
+    NSUInteger n = nm.length;
+    BOOL ascii = YES;
+    for (NSUInteger i = 0; i < n; i++) {
+        if ([nm characterAtIndex:i] >= 128) { ascii = NO; break; }
+    }
+    if (ascii) return nm.lowercaseString;
+    NSLocale *posix = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    return [nm stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:posix].lowercaseString;
+}
 static NSArray<SigApp *> *sig_parse_apps(NSData *body, NSString *sourceName) {
     if (!body.length) return @[];
     NSString *key = sig_parse_cache_key(body, sourceName);
@@ -1484,17 +1498,20 @@ static NSArray<SigApp *> *sig_parse_apps(NSData *body, NSString *sourceName) {
     int c = k2_repo_parse(dec, strlen(dec));
     NSMutableArray<SigApp *> *list = [NSMutableArray arrayWithCapacity:(NSUInteger)c];
     NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
-    NSLocale *posix = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
     for (int i = 0; i < c; i++) {
         SigApp *a = [[SigApp alloc] init];
         const char *v;
         v = k2_app_get(i, "bundleIdentifier"); a.bundleId = v ? [NSString stringWithUTF8String:v] : @"";
         v = k2_app_get(i, "name");
-        NSString *nm = v ? [[NSString stringWithUTF8String:v] stringByTrimmingCharactersInSet:ws] : @"";
+        NSString *raw = v ? [NSString stringWithUTF8String:v] : @"";
+        NSString *nm = raw;
+        NSUInteger rl = raw.length;
+        if (rl && (sig_edge_ws([raw characterAtIndex:0]) || sig_edge_ws([raw characterAtIndex:rl - 1])))
+            nm = [raw stringByTrimmingCharactersInSet:ws];
         if (!nm.length) nm = a.bundleId.length ? a.bundleId : @"?";
         a.name = nm;
         a.bundleIdLower = a.bundleId.length ? a.bundleId.lowercaseString : @"";
-        a.sortKey = [nm stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:posix].lowercaseString;
+        a.sortKey = sig_sort_key(nm);
         v = k2_app_get(i, "version"); a.version = v ? [NSString stringWithUTF8String:v] : @"";
         v = k2_app_get(i, "developerName"); if (!v) v = k2_app_get(i, "developer");
         a.developer = v ? [NSString stringWithUTF8String:v] : @"";
@@ -2143,19 +2160,20 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     UIAlertController *spinner = wait ?: [UIAlertController alertControllerWithTitle:T(@"Installation") message:T(@"Préparation…") preferredStyle:UIAlertControllerStyleAlert];
     if (!wait) [vc presentViewController:spinner animated:YES completion:nil];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        NSString *work = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"sig-meta-%@", NSUUID.UUID.UUIDString]];
         NSString *ident = nil, *ver = @"1.0", *build = nil, *title = nil;
-        if (sig_unzip(ipaPath.UTF8String, work.UTF8String) == 0) {
-            NSString *app = sig_find_app(work);
-            if (app) {
-                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[app stringByAppendingPathComponent:@"Info.plist"]];
+        size_t infoN = 0;
+        char *infoBuf = sig_read_app_info(ipaPath.UTF8String, &infoN);
+        if (infoBuf && infoN) {
+            NSData *infoData = [NSData dataWithBytes:infoBuf length:infoN];
+            NSDictionary *info = [NSPropertyListSerialization propertyListWithData:infoData options:0 format:NULL error:nil];
+            if ([info isKindOfClass:NSDictionary.class]) {
                 ident = info[@"CFBundleIdentifier"];
                 ver = info[@"CFBundleShortVersionString"] ?: info[@"CFBundleVersion"] ?: @"1.0";
                 build = info[@"CFBundleVersion"] ?: ver;
                 title = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: info[@"CFBundleExecutable"];
             }
         }
-        [[NSFileManager defaultManager] removeItemAtPath:work error:nil];
+        if (infoBuf) free(infoBuf);
         if (!ident.length) ident = @"com.unknown.app";
         if (!title.length) title = ipaPath.lastPathComponent;
         // The manifest must carry the REAL bundle id/version of the signed IPA (Info.plist),
@@ -2782,7 +2800,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     NSInteger token = self.refreshToken;
     NSInteger gen = self.loadGen;
     __weak SourcesViewController *ws = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         SourcesViewController *s = ws; if (!s || s.loadGen != gen || s.refreshToken != token) return;
         [s refreshLoadedApps];
     });
@@ -3635,6 +3653,10 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
 - (void)catalogChanged:(NSNotification *)n {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self catalogChanged:nil]; });
+        return;
+    }
+    if (!self.isViewLoaded || self.view.window == nil) {
+        self.catalogDirty = YES;
         return;
     }
     [self.catalog setArray:sig_catalog_shared()];

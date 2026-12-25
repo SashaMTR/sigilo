@@ -40,9 +40,8 @@ static char *jstr2(const char *p, const char *e, const char **end) {
     p = skip_ws(p, e);
     if (p >= e || *p != '"') return NULL;
     p++;
-    const char *q = p;
-    while (q < e && *q != '"' && *q != '\\') q++;
-    if (q < e && *q == '"') {
+    const char *q = memchr(p, '"', (size_t)(e - p));
+    if (q && !memchr(p, '\\', (size_t)(q - p))) {
         if (end) *end = q + 1;
         size_t len = (size_t)(q - p);
         char *out = aalloc(len + 1);
@@ -123,18 +122,19 @@ static const char *skip_value(const char *p, const char *e) {
     return p;
 }
 
-static int key_is(const char *k, size_t kl, const char *lit) {
-    size_t n = strlen(lit);
-    return kl == n && memcmp(k, lit, kl) == 0;
-}
-
 /* reads "key": value and returns the value start; NULL if malformed */
 static const char *read_key(const char *p, const char *e, const char **kp, size_t *kl) {
     p = skip_ws(p, e);
     if (p >= e || *p != '"') return NULL;
     const char *k = p + 1, *q = k;
-    while (q < e && *q != '"') { if (*q == '\\') q++; q++; }
-    if (q >= e) return NULL;
+    for (;;) {
+        q = memchr(q, '"', (size_t)(e - q));
+        if (!q) return NULL;
+        const char *b = q;
+        while (b > k && b[-1] == '\\') b--;
+        if (((size_t)(q - b) & 1) == 0) break;
+        q++;
+    }
     *kp = k; *kl = (size_t)(q - k);
     q = skip_ws(q + 1, e);
     if (q >= e || *q != ':') return NULL;
@@ -155,50 +155,84 @@ static const char *parse_app(K2App *a, const char *s, const char *e) {
         const char *v = read_key(p, e, &kp, &kl);
         if (!v) break;
         const char *vend = NULL;
-        if (key_is(kp, kl, "name")) a->name = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "bundleIdentifier")) a->bundle_id = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "developerName")) dev_name = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "developer")) a->developer = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "subtitle")) a->subtitle = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "localizedDescription")) a->desc = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "iconURL")) a->icon_url = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "category")) a->category = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "version")) a->version = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "versionDate")) a->date = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "versionDescription")) a->vdesc = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "downloadURL")) a->download_url = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "versions")) {
-            if (*v == '[') {
-                const char *q = skip_ws(v + 1, e);
-                if (q < e && *q != ']') {
-                    const char *ve = e;
-                    if (*q == '{') {
-                        const char *vp = q + 1;
-                        for (;;) {
-                            vp = skip_ws(vp, e);
-                            if (vp >= e) { ve = e; break; }
-                            if (*vp == '}') { ve = vp + 1; break; }
-                            if (*vp == ',') { vp++; continue; }
-                            const char *vkp; size_t vkl;
-                            const char *vv = read_key(vp, e, &vkp, &vkl);
-                            if (!vv) { ve = vp; break; }
-                            const char *vvend = NULL;
-                            if (key_is(vkp, vkl, "version")) v_version = xown(jstr2(vv, e, &vvend));
-                            else if (key_is(vkp, vkl, "date")) v_date = xown(jstr2(vv, e, &vvend));
-                            else if (key_is(vkp, vkl, "buildVersion")) v_build = xown(jstr2(vv, e, &vvend));
-                            else if (key_is(vkp, vkl, "localizedDescription")) v_vdesc = xown(jstr2(vv, e, &vvend));
-                            else if (key_is(vkp, vkl, "downloadURL")) v_dl = xown(jstr2(vv, e, &vvend));
-                            else if (key_is(vkp, vkl, "size")) v_size = xown(jstr2(vv, e, &vvend));
-                            vp = vvend ? vvend : skip_value(vv, e);
+        switch (kl) {
+        case 4:
+            if (memcmp(kp, "name", 4) == 0) a->name = xown(jstr2(v, e, &vend));
+            break;
+        case 7:
+            if (memcmp(kp, "version", 7) == 0) a->version = xown(jstr2(v, e, &vend));
+            else if (memcmp(kp, "iconURL", 7) == 0) a->icon_url = xown(jstr2(v, e, &vend));
+            break;
+        case 8:
+            if (memcmp(kp, "versions", 8) == 0) {
+                if (*v == '[') {
+                    const char *q = skip_ws(v + 1, e);
+                    if (q < e && *q != ']') {
+                        const char *ve = e;
+                        if (*q == '{') {
+                            const char *vp = q + 1;
+                            for (;;) {
+                                vp = skip_ws(vp, e);
+                                if (vp >= e) { ve = e; break; }
+                                if (*vp == '}') { ve = vp + 1; break; }
+                                if (*vp == ',') { vp++; continue; }
+                                const char *vkp; size_t vkl;
+                                const char *vv = read_key(vp, e, &vkp, &vkl);
+                                if (!vv) { ve = vp; break; }
+                                const char *vvend = NULL;
+                                switch (vkl) {
+                                case 4:
+                                    if (memcmp(vkp, "date", 4) == 0) v_date = xown(jstr2(vv, e, &vvend));
+                                    else if (memcmp(vkp, "size", 4) == 0) v_size = xown(jstr2(vv, e, &vvend));
+                                    break;
+                                case 7:
+                                    if (memcmp(vkp, "version", 7) == 0) v_version = xown(jstr2(vv, e, &vvend));
+                                    break;
+                                case 11:
+                                    if (memcmp(vkp, "downloadURL", 11) == 0) v_dl = xown(jstr2(vv, e, &vvend));
+                                    break;
+                                case 12:
+                                    if (memcmp(vkp, "buildVersion", 12) == 0) v_build = xown(jstr2(vv, e, &vvend));
+                                    break;
+                                case 20:
+                                    if (memcmp(vkp, "localizedDescription", 20) == 0) v_vdesc = xown(jstr2(vv, e, &vvend));
+                                    break;
+                                default: break;
+                                }
+                                vp = vvend ? vvend : skip_value(vv, e);
+                            }
+                        } else {
+                            ve = skip_value(q, e);
                         }
-                    } else {
-                        ve = skip_value(q, e);
+                        vend = skip_to_array_end(ve, e);
+                    } else if (q < e) {
+                        vend = q + 1;
                     }
-                    vend = skip_to_array_end(ve, e);
-                } else if (q < e) {
-                    vend = q + 1;
                 }
             }
+            else if (memcmp(kp, "subtitle", 8) == 0) a->subtitle = xown(jstr2(v, e, &vend));
+            else if (memcmp(kp, "category", 8) == 0) a->category = xown(jstr2(v, e, &vend));
+            break;
+        case 9:
+            if (memcmp(kp, "developer", 9) == 0) a->developer = xown(jstr2(v, e, &vend));
+            break;
+        case 11:
+            if (memcmp(kp, "versionDate", 11) == 0) a->date = xown(jstr2(v, e, &vend));
+            else if (memcmp(kp, "downloadURL", 11) == 0) a->download_url = xown(jstr2(v, e, &vend));
+            break;
+        case 13:
+            if (memcmp(kp, "developerName", 13) == 0) dev_name = xown(jstr2(v, e, &vend));
+            break;
+        case 16:
+            if (memcmp(kp, "bundleIdentifier", 16) == 0) a->bundle_id = xown(jstr2(v, e, &vend));
+            break;
+        case 18:
+            if (memcmp(kp, "versionDescription", 18) == 0) a->vdesc = xown(jstr2(v, e, &vend));
+            break;
+        case 20:
+            if (memcmp(kp, "localizedDescription", 20) == 0) a->desc = xown(jstr2(v, e, &vend));
+            break;
+        default: break;
         }
         p = vend ? vend : skip_value(v, e);
     }
@@ -212,7 +246,6 @@ static const char *parse_app(K2App *a, const char *s, const char *e) {
     if (!a->version) a->version = xdup("0");
     return (p < e && *p == '}') ? p + 1 : p;
 }
-
 void k2_repo_clear(void) {
     free(apps); apps = NULL; n_apps = cap_apps = 0;
     free(arena); arena = NULL; arena_used = arena_cap = 0;
@@ -263,18 +296,33 @@ int k2_repo_parse(const char *json, size_t n) {
         const char *v = read_key(p, e, &kp, &kl);
         if (!v) break;
         const char *vend = NULL;
-        if (key_is(kp, kl, "name")) r_name = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "identifier")) r_id = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "subtitle")) r_sub = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "description")) r_desc = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "website")) r_web = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "iconURL")) r_icon = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "headerURL")) r_header = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "tintColor")) r_tint = xown(jstr2(v, e, &vend));
-        else if (key_is(kp, kl, "apps") && *v == '[') {
-            seen_apps = 1;
-            p = parse_apps_array(v + 1, e);
+        switch (kl) {
+        case 4:
+            if (memcmp(kp, "name", 4) == 0) r_name = xown(jstr2(v, e, &vend));
+            else if (memcmp(kp, "apps", 4) == 0 && *v == '[') {
+                seen_apps = 1;
+                p = parse_apps_array(v + 1, e);
+                break;
+            }
             break;
+        case 7:
+            if (memcmp(kp, "iconURL", 7) == 0) r_icon = xown(jstr2(v, e, &vend));
+            else if (memcmp(kp, "website", 7) == 0) r_web = xown(jstr2(v, e, &vend));
+            break;
+        case 8:
+            if (memcmp(kp, "subtitle", 8) == 0) r_sub = xown(jstr2(v, e, &vend));
+            break;
+        case 9:
+            if (memcmp(kp, "headerURL", 9) == 0) r_header = xown(jstr2(v, e, &vend));
+            else if (memcmp(kp, "tintColor", 9) == 0) r_tint = xown(jstr2(v, e, &vend));
+            break;
+        case 10:
+            if (memcmp(kp, "identifier", 10) == 0) r_id = xown(jstr2(v, e, &vend));
+            break;
+        case 11:
+            if (memcmp(kp, "description", 11) == 0) r_desc = xown(jstr2(v, e, &vend));
+            break;
+        default: break;
         }
         p = vend ? vend : skip_value(v, e);
     }

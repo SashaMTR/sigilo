@@ -65,6 +65,38 @@ int sig_unzip(const char *zip_path, const char *dest_dir) {
     return rc;
 }
 
+/* Reads Payload/<App>.app/Info.plist straight from the zip without extracting the IPA. */
+char *sig_read_app_info(const char *zip_path, size_t *out_n) {
+    if (out_n) *out_n = 0;
+    unzFile uf = unzOpen(zip_path);
+    if (!uf) return NULL;
+    char *res = NULL;
+    if (unzGoToFirstFile(uf) == UNZ_OK) {
+        do {
+            char name[2048];
+            unz_file_info fi;
+            memset(&fi, 0, sizeof(fi));
+            if (unzGetCurrentFileInfo(uf, &fi, name, sizeof(name), NULL, 0, NULL, 0) != UNZ_OK) break;
+            size_t n = strlen(name);
+            if (n > 19 && strncmp(name, "Payload/", 8) == 0 &&
+                strcmp(name + n - 11, "/Info.plist") == 0 &&
+                memchr(name + 8, '/', n - 11 - 8) == NULL) {
+                if (unzOpenCurrentFile(uf) != UNZ_OK) break;
+                size_t sz = (size_t)fi.uncompressed_size;
+                char *buf = malloc(sz + 1);
+                if (!buf) { unzCloseCurrentFile(uf); break; }
+                int got = unzReadCurrentFile(uf, buf, (unsigned)sz);
+                unzCloseCurrentFile(uf);
+                if (got >= 0) { buf[got] = 0; res = buf; if (out_n) *out_n = (size_t)got; }
+                else free(buf);
+                break;
+            }
+        } while (unzGoToNextFile(uf) == UNZ_OK);
+    }
+    unzClose(uf);
+    return res;
+}
+
 static char *zdup(const char *s) {
     size_t n = strlen(s) + 1;
     char *o = malloc(n);
