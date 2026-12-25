@@ -1317,10 +1317,18 @@ static double sig_parse_iso_utc(const char *s) {
     double frac = 0;
     if (*p == 'T' || *p == 't' || *p == ' ') {
         p++;
-        if (!(p[0] >= '0' && p[0] <= '9')) return 0;
-        if (sscanf(p, "%2d:%2d:%2d", &H, &Mi, &S) < 2) return 0;
-        while (*p >= '0' && *p <= '9') p++;
-        if (*p == ':') { p++; while (*p >= '0' && *p <= '9') p++; }
+        if (!(p[0] >= '0' && p[0] <= '9' && p[1] >= '0' && p[1] <= '9')) return 0;
+        H = (p[0] - '0') * 10 + (p[1] - '0'); p += 2;
+        if (*p != ':') return 0;
+        p++;
+        if (!(p[0] >= '0' && p[0] <= '9' && p[1] >= '0' && p[1] <= '9')) return 0;
+        Mi = (p[0] - '0') * 10 + (p[1] - '0'); p += 2;
+        if (*p == ':') {
+            p++;
+            if (p[0] >= '0' && p[0] <= '9' && p[1] >= '0' && p[1] <= '9') {
+                S = (p[0] - '0') * 10 + (p[1] - '0'); p += 2;
+            }
+        }
         if (*p == '.') {
             p++;
             double mul = 0.1;
@@ -1329,13 +1337,13 @@ static double sig_parse_iso_utc(const char *s) {
         if (*p == '+' || *p == '-') {
             int sign = (*p == '-') ? -1 : 1;
             p++;
-            int oh = 0, om = 0;
-            sscanf(p, "%2d:%2d", &oh, &om);
-            if (p[2] != ':') sscanf(p, "%2d%2d", &oh, &om);
+            int oh = (p[0] - '0') * 10 + (p[1] - '0');
+            const char *q = p + 2;
+            if (*q == ':') q++;
+            int om = (q[0] >= '0' && q[0] <= '9') ? (q[0] - '0') * 10 + (q[1] - '0') : 0;
             off = sign * (oh * 3600 + om * 60);
         }
     }
-    // days_from_civil (Howard Hinnant), UTC
     int y2 = Y - (M <= 2 ? 1 : 0);
     int era = (y2 >= 0 ? y2 : y2 - 399) / 400;
     unsigned yoe = (unsigned)(y2 - era * 400);
@@ -1345,7 +1353,6 @@ static double sig_parse_iso_utc(const char *s) {
     double t = (double)days * 86400.0 + H * 3600 + Mi * 60 + S + frac - off;
     return t > 0 ? t : 0;
 }
-
 static NSDate *sig_parse_date(const char *s) {
     if (!s || !*s) return nil;
     // Common ISO-8601 dates: no NSString, no NSISO8601DateFormatter (creating those on the main
@@ -1468,13 +1475,26 @@ static NSDate *sig_parse_date(const char *s) {
 @property (nonatomic, copy) NSString *dateRaw, *bundleIdLower, *nameLower, *devLower, *sortKey, *groupKey;
 @property (nonatomic, copy) NSString *srcBase, *srcVarKey, *srcVarVer, *srcCoreVer;
 @property (nonatomic, strong, readonly) NSDate *date;
+- (NSTimeInterval)dateTs;
 @end
 @implementation SigApp {
     NSDate *_dateParsed;
+    NSTimeInterval _dateTs;
+    BOOL _dateTsSet;
 }
 - (NSDate *)date {
     if (!_dateParsed && self.dateRaw.length) _dateParsed = sig_parse_date(self.dateRaw.UTF8String);
     return _dateParsed;
+}
+- (NSTimeInterval)dateTs {
+    if (!_dateTsSet) {
+        _dateTsSet = YES;
+        const char *s = self.dateRaw.UTF8String;
+        double iso = s ? sig_parse_iso_utc(s) : 0;
+        if (iso > 0) _dateTs = iso;
+        else { NSDate *d = self.date; _dateTs = d ? d.timeIntervalSince1970 : 0; }
+    }
+    return _dateTs;
 }
 @end
 
@@ -1493,6 +1513,12 @@ static NSDate *sig_parse_date(const char *s) {
 static dispatch_queue_t sig_parse_queue(void) {
     static dispatch_queue_t q; static dispatch_once_t once;
     dispatch_once(&once, ^{ q = dispatch_queue_create("io.sigilo.app.parse", DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
+// Off-main filtering/sorting/grouping of the Sources list (121k+ apps must not freeze the UI).
+static dispatch_queue_t sig_apply_queue(void) {
+    static dispatch_queue_t q; static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("io.sigilo.app.apply", DISPATCH_QUEUE_SERIAL); });
     return q;
 }
 
@@ -2345,6 +2371,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
 @property (nonatomic) NSInteger sortMode;
 @property (nonatomic) NSInteger loadGen;
 @property (nonatomic) NSInteger refreshToken;
+@property (nonatomic) NSInteger applyGen;
 @end
 
 @implementation SourcesViewController
@@ -2992,94 +3019,111 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     return r;
 }
 
+static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b);
 - (void)applyFilters {
+    self.applyGen++;
+    NSInteger gen = self.applyGen;
     if (!self.installedSets) self.installedSets = sig_installed_sets();
     NSDictionary *sets = self.installedSets;
-    NSSet *bids = sets[@"bids"];
-    NSMutableSet<NSString *> *fastBids = [NSMutableSet setWithCapacity:bids.count * 2 + 4];
-    for (NSString *ib in bids) {
-        [fastBids addObject:ib];
-        NSString *al = sig_bundle_alias(ib);
-        if (al.length) [fastBids addObject:al.lowercaseString];
-    }
-    NSDictionary<NSString *, NSString *> *repl = sig_replaced_all();
-    for (NSString *old in repl) if ([bids containsObject:repl[old]]) [fastBids addObject:old];
-    NSMutableArray<SigApp *> *out = [NSMutableArray array];
+    NSArray<SigApp *> *apps = [NSArray arrayWithArray:self.apps];
     NSString *ql = self.query.length ? self.query.lowercaseString : @"";
-    NSDate *cutoff = nil;
-    if (self.sortMode >= 4) {
-        double days = self.sortMode == 4 ? 1 : self.sortMode == 5 ? 3 : self.sortMode == 6 ? 7 : 30;
-        cutoff = [NSDate dateWithTimeIntervalSinceNow:-days * 86400.0];
-    }
-    for (SigApp *a in self.apps) {
-        if (cutoff && (!a.date || [a.date compare:cutoff] == NSOrderedAscending)) continue;
-        if (self.selectedSource && ![a.sourceName isEqualToString:self.selectedSource]) continue;
-        if (self.installedOnly && (!sig_app_maybe_installed(a, fastBids) || !sig_app_is_installed(a, sets))) continue;
-        if (ql.length) {
-            if (![a.nameLower containsString:ql] &&
-                ![a.bundleIdLower containsString:ql] &&
-                ![a.devLower containsString:ql]) continue;
+    NSString *selSrc = self.selectedSource;
+    BOOL installedOnly = self.installedOnly;
+    NSInteger mode = self.sortMode;
+    NSString *errStr = self.sourceErrors.count ? [self.sourceErrors componentsJoinedByString:@", "] : nil;
+    __weak SourcesViewController *ws = self;
+    dispatch_async(sig_apply_queue(), ^{
+        SourcesViewController *s = ws;
+        if (!s || s.applyGen != gen) return;
+        NSSet *bids = sets[@"bids"];
+        NSMutableSet<NSString *> *fastBids = [NSMutableSet setWithCapacity:bids.count * 2 + 4];
+        for (NSString *ib in bids) {
+            [fastBids addObject:ib];
+            NSString *al = sig_bundle_alias(ib);
+            if (al.length) [fastBids addObject:al.lowercaseString];
         }
-        [out addObject:a];
-    }
-    [self sortApps:out];
-    NSMutableArray<SigRow *> *rows = [NSMutableArray array];
-    NSMutableDictionary<NSString *, SigRow *> *byKey = [NSMutableDictionary dictionary];
-    for (SigApp *a in out) {
-        NSString *key = a.groupKey;
-        SigRow *r = key ? byKey[key] : nil;
-        if (r) {
-            [r.apps addObject:a];
+        NSDictionary<NSString *, NSString *> *repl = sig_replaced_all();
+        for (NSString *old in repl) if ([bids containsObject:repl[old]]) [fastBids addObject:old];
+        NSMutableArray<SigApp *> *out = [NSMutableArray array];
+        NSTimeInterval cutoffTs = 0;
+        BOOL hasCutoff = NO;
+        if (mode >= 4) {
+            double days = mode == 4 ? 1 : mode == 5 ? 3 : mode == 6 ? 7 : 30;
+            cutoffTs = [NSDate dateWithTimeIntervalSinceNow:-days * 86400.0].timeIntervalSince1970;
+            hasCutoff = YES;
+        }
+        for (SigApp *a in apps) {
+            if (hasCutoff && a.dateTs < cutoffTs) continue;
+            if (selSrc && ![a.sourceName isEqualToString:selSrc]) continue;
+            if (installedOnly && (!sig_app_maybe_installed(a, fastBids) || !sig_app_is_installed(a, sets))) continue;
+            if (ql.length) {
+                if (![a.nameLower containsString:ql] &&
+                    ![a.bundleIdLower containsString:ql] &&
+                    ![a.devLower containsString:ql]) continue;
+            }
+            [out addObject:a];
+        }
+        if (mode >= 2) {
+            BOOL asc = mode == 3;
+            [out sortUsingComparator:^NSComparisonResult(SigApp *a, SigApp *b) {
+                NSTimeInterval da = a.dateTs, db = b.dateTs;
+                if (!da && !db) return sig_name_cmp(a, b);
+                if (!da) return NSOrderedDescending;
+                if (!db) return NSOrderedAscending;
+                if (da == db) return sig_name_cmp(a, b);
+                BOOL older = da < db;
+                if (asc) return older ? NSOrderedAscending : NSOrderedDescending;
+                return older ? NSOrderedDescending : NSOrderedAscending;
+            }];
         } else {
-            r = [[SigRow alloc] init];
-            r.apps = [NSMutableArray arrayWithObject:a];
-            [rows addObject:r];
-            if (key) byKey[key] = r;
+            BOOL desc = mode == 1;
+            [out sortUsingComparator:^NSComparisonResult(SigApp *a, SigApp *b) {
+                NSComparisonResult c = sig_name_cmp(a, b);
+                return desc ? (c == NSOrderedAscending ? NSOrderedDescending : c == NSOrderedDescending ? NSOrderedAscending : c) : c;
+            }];
         }
-        if (!r.installed && sig_app_maybe_installed(a, fastBids) && sig_app_is_installed(a, sets)) r.installed = YES;
-    }
-    self.filtered = rows;
-    NSString *sn = self.installedOnly ? T(@"Installées") : (self.selectedSource ?: T(@"Toutes les sources"));
-    NSString *st = [NSString stringWithFormat:@"%@ · %lu", sn, (unsigned long)rows.count];
-    if (self.sourceErrors.count) st = [st stringByAppendingFormat:@" · %@", [self.sourceErrors componentsJoinedByString:@", "]];
-    self.sectionLabel.text = [st uppercaseStringWithLocale:NSLocale.currentLocale];
-    [self.table reloadData];
-    // Staggered entrance for visible cards (from the top).
-    if (!UIAccessibilityIsReduceMotionEnabled() && !self.table.isDragging && !self.table.isDecelerating) {
-        NSArray<NSIndexPath *> *vis = [self.table indexPathsForVisibleRows];
-        for (NSIndexPath *ip in vis) {
-            SigAppCell *c = (SigAppCell *)[self.table cellForRowAtIndexPath:ip];
-            if (![c isKindOfClass:SigAppCell.class]) continue;
-            NSTimeInterval d = MIN(0.018 * (double)ip.row, 0.20);
-            [c sig_playEntranceDelay:d];
+        NSMutableArray<SigRow *> *rows = [NSMutableArray array];
+        NSMutableDictionary<NSString *, SigRow *> *byKey = [NSMutableDictionary dictionary];
+        for (SigApp *a in out) {
+            NSString *key = a.groupKey;
+            SigRow *r = key ? byKey[key] : nil;
+            if (r) {
+                [r.apps addObject:a];
+            } else {
+                r = [[SigRow alloc] init];
+                r.apps = [NSMutableArray arrayWithObject:a];
+                [rows addObject:r];
+                if (key) byKey[key] = r;
+            }
+            if (!r.installed && sig_app_maybe_installed(a, fastBids) && sig_app_is_installed(a, sets)) r.installed = YES;
         }
-    }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SourcesViewController *s2 = ws;
+            if (!s2 || s2.applyGen != gen) return;
+            s2.filtered = rows;
+            NSString *sn = installedOnly ? T(@"Installées") : (selSrc ?: T(@"Toutes les sources"));
+            NSString *st = [NSString stringWithFormat:@"%@ · %lu", sn, (unsigned long)rows.count];
+            if (errStr.length) st = [st stringByAppendingFormat:@" · %@", errStr];
+            s2.sectionLabel.text = [st uppercaseStringWithLocale:NSLocale.currentLocale];
+            [s2.table reloadData];
+            // Staggered entrance for visible cards (from the top).
+            if (!UIAccessibilityIsReduceMotionEnabled() && !s2.table.isDragging && !s2.table.isDecelerating) {
+                NSArray<NSIndexPath *> *vis = [s2.table indexPathsForVisibleRows];
+                for (NSIndexPath *ip in vis) {
+                    SigAppCell *c = (SigAppCell *)[s2.table cellForRowAtIndexPath:ip];
+                    if (![c isKindOfClass:SigAppCell.class]) continue;
+                    NSTimeInterval d = MIN(0.018 * (double)ip.row, 0.20);
+                    [c sig_playEntranceDelay:d];
+                }
+            }
+        });
+    });
 }
 
 static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
     const char *x = a.sortKey.UTF8String ?: "", *y = b.sortKey.UTF8String ?: "";
     int c = strcmp(x, y);
     return c < 0 ? NSOrderedAscending : c > 0 ? NSOrderedDescending : NSOrderedSame;
-}
-- (void)sortApps:(NSMutableArray<SigApp *> *)out {
-    if (self.sortMode >= 2) {
-        BOOL asc = self.sortMode == 3;
-        [out sortUsingComparator:^NSComparisonResult(SigApp *a, SigApp *b) {
-            if (!a.date && !b.date) return sig_name_cmp(a, b);
-            if (!a.date) return NSOrderedDescending;
-            if (!b.date) return NSOrderedAscending;
-            NSComparisonResult c = [a.date compare:b.date];
-            if (c == NSOrderedSame) return sig_name_cmp(a, b);
-            if (asc) return c;
-            return c == NSOrderedAscending ? NSOrderedDescending : NSOrderedAscending;
-        }];
-    } else {
-        BOOL desc = self.sortMode == 1;
-        [out sortUsingComparator:^NSComparisonResult(SigApp *a, SigApp *b) {
-            NSComparisonResult c = sig_name_cmp(a, b);
-            return desc ? (c == NSOrderedAscending ? NSOrderedDescending : c == NSOrderedDescending ? NSOrderedAscending : c) : c;
-        }];
-    }
 }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.filtered.count; }
