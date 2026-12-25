@@ -2112,33 +2112,79 @@ static void sig_tracked_set(NSString *bid, NSString *name, NSString *version, NS
     all[k] = e;
     sig_tracked_save(all);
 }
-// Returns 1 if the bundle seems installed, 0 if LSApplicationWorkspace positively says it is absent,
-// -1 if querying is unavailable/blocked (iOS 26 blocks full enumeration; per-bundle lookup may still work).
-// Calibrated on our own bundle id: only trust "absent" when querying io.sigilo.app succeeds.
-static int sig_bid_installed_state(NSString *bid) {
-    if (!bid.length) return -1;
+// Per-bundle installation probes. v1.19 called applicationProxyForIdentifier: on
+// LSApplicationWorkspace, which does not have it (it is a +[LSApplicationProxy] method),
+// so the state was always unknown and uninstalled apps stayed tracked.
+static int sig_probe_lsproxy(NSString *bid) {
+    Class pcls = NSClassFromString(@"LSApplicationProxy");
+    SEL sel = NSSelectorFromString(@"applicationProxyForIdentifier:");
+    if (!pcls || !sel || ![pcls respondsToSelector:sel]) return -1;
+    id (*fn)(id, SEL, NSString *) = (id (*)(id, SEL, NSString *))(void *)[pcls methodForSelector:sel];
+    id proxy = nil;
+    @try { proxy = fn((id)pcls, sel, bid); } @catch (NSException *e) { proxy = nil; }
+    if (!proxy) return 0;
+    SEL isel = NSSelectorFromString(@"isInstalled");
+    if ([proxy respondsToSelector:isel]) {
+        BOOL (*ifn)(id, SEL) = (BOOL (*)(id, SEL))(void *)[proxy methodForSelector:isel];
+        @try { return ifn(proxy, isel) ? 1 : 0; } @catch (NSException *e) { return 1; }
+    }
+    return 1;
+}
+static int sig_probe_ws_installed(NSString *bid) {
     Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
     id ws = sig_px_call((id)wsClass, @"defaultWorkspace");
     if (!ws) return -1;
-    static NSString *usableSel = nil;
+    NSArray *bids = sig_px_call(ws, @"installedApplications");
+    if (![bids isKindOfClass:NSArray.class] || !bids.count) return -1;
+    for (id b in bids) {
+        if ([b isKindOfClass:NSString.class] && [(NSString *)b caseInsensitiveCompare:bid] == NSOrderedSame) return 1;
+    }
+    return 0;
+}
+static int sig_probe_mi_single(NSString *bid) {
+    void *h = dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation", RTLD_LAZY | RTLD_LOCAL);
+    void *fn = dlsym(h ?: RTLD_DEFAULT, "MobileInstallationLookup");
+    if (!fn) return -1;
+    for (NSString *type in @[@"User", @"Any"]) {
+        NSDictionary *opts = @{@"BundleIdentifier": bid, @"ApplicationType": type};
+        NSDictionary *apps = nil;
+        @try { apps = ((NSDictionary *(*)(NSDictionary *, void *))fn)(opts, NULL); } @catch (NSException *e) { apps = nil; }
+        if ([apps isKindOfClass:NSDictionary.class] && apps.count) return 1;
+    }
+    return 0;
+}
+// Returns 1 if installed, 0 if positively absent, -1 if querying is unavailable/blocked.
+// Each probe is calibrated with a positive control (io.sigilo.app) and a negative control
+// (nonexistent bundle): only a probe that returns 1 for self and 0 for the fake id is trusted.
+static int sig_bid_installed_state(NSString *bid) {
+    if (!bid.length) return -1;
+    static int (*probe)(NSString *) = NULL;
     static BOOL calibrated = NO;
     if (!calibrated) {
         calibrated = YES;
-        for (NSString *name in @[@"applicationProxyForIdentifier:", @"applicationProxyForBundleID:"]) {
-            SEL sel = NSSelectorFromString(name);
-            if (!sel || ![ws respondsToSelector:sel]) continue;
-            id (*fn)(id, SEL, NSString *) = (id (*)(id, SEL, NSString *))(void *)[ws methodForSelector:sel];
-            id selfProxy = nil;
-            @try { selfProxy = fn(ws, sel, @"io.sigilo.app"); } @catch (NSException *e) { selfProxy = nil; }
-            if (selfProxy) { usableSel = name; break; }
+        dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY | RTLD_GLOBAL);
+        dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY | RTLD_GLOBAL);
+        struct { const char *name; int (*fn)(NSString *); } cands[] = {
+            {"LSApplicationProxy", sig_probe_lsproxy},
+            {"WS.installedApplications", sig_probe_ws_installed},
+            {"MobileInstallation", sig_probe_mi_single},
+        };
+        for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+            int selfState = cands[i].fn(@"io.sigilo.app");
+            int fakeState = cands[i].fn(@"io.sigilo.absent.probe");
+            if (selfState == 1 && fakeState == 0) {
+                probe = cands[i].fn;
+                sig_log_crash([NSString stringWithFormat:@"PROBE installed utilise %s", cands[i].name]);
+                break;
+            }
+            sig_log_crash([NSString stringWithFormat:@"PROBE %s rejete (self=%d fake=%d)", cands[i].name, selfState, fakeState]);
         }
+        if (!probe) sig_log_crash(@"PROBE installed indisponible");
     }
-    if (!usableSel) return -1;
-    SEL sel = NSSelectorFromString(usableSel);
-    id (*fn)(id, SEL, NSString *) = (id (*)(id, SEL, NSString *))(void *)[ws methodForSelector:sel];
-    id proxy = nil;
-    @try { proxy = fn(ws, sel, bid); } @catch (NSException *e) { proxy = nil; }
-    return proxy ? 1 : 0;
+    if (!probe) return -1;
+    int st = probe(bid);
+    sig_log_crash([NSString stringWithFormat:@"PROBE %@ -> %d", bid, st]);
+    return st;
 }
 
 static void sig_tracked_remove(NSString *bid) {
