@@ -141,7 +141,7 @@ static int add_dir(zipFile zf, const char *base, const char *rel0, const char *f
                 snprintf(dname, dl, "%s/", crel);
                 zip_fileinfo zi; memset(&zi, 0, sizeof(zi));
                 zi.external_fa = (uint32_t)(((st.st_mode & 0777) | 0040000) << 16);
-                int zrc = zipOpenNewFileInZip(zf, dname, &zi, NULL, 0, NULL, 0, NULL, Z_DEFLATED, Z_DEFAULT_COMPRESSION);
+                int zrc = zipOpenNewFileInZip(zf, dname, &zi, NULL, 0, NULL, 0, NULL, Z_DEFLATED, Z_BEST_SPEED);
                 free(dname);
                 if (zrc != ZIP_OK) { free(crel); free(cfull); rc = -2; break; }
                 zipCloseFileInZip(zf);
@@ -158,7 +158,7 @@ static int add_dir(zipFile zf, const char *base, const char *rel0, const char *f
                 zip_fileinfo zi; memset(&zi, 0, sizeof(zi));
                 mode_t mode = (st.st_mode & 0777) ? (st.st_mode & 0777) : 0644;
                 zi.external_fa = (uint32_t)((mode | 0100000) << 16);
-                if (zipOpenNewFileInZip(zf, crel, &zi, NULL, 0, NULL, 0, NULL, Z_DEFLATED, Z_DEFAULT_COMPRESSION) != ZIP_OK) {
+                if (zipOpenNewFileInZip(zf, crel, &zi, NULL, 0, NULL, 0, NULL, Z_DEFLATED, Z_BEST_SPEED) != ZIP_OK) {
                     fclose(in); free(crel); free(cfull); rc = -5; break;
                 }
                 size_t got;
