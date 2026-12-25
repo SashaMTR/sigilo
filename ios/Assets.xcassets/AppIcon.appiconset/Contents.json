@@ -20,6 +20,18 @@
   },
   {
    "size": "20",
+   "scale": "2x",
+   "idiom": "iphone",
+   "filename": "AppIcon-40-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
+    }
+   ]
+  },
+  {
+   "size": "20",
    "scale": "3x",
    "idiom": "iphone",
    "filename": "AppIcon-60.png"
@@ -33,6 +45,18 @@
     {
      "appearance": "luminosity",
      "value": "dark"
+    }
+   ]
+  },
+  {
+   "size": "20",
+   "scale": "3x",
+   "idiom": "iphone",
+   "filename": "AppIcon-60-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
     }
    ]
   },
@@ -51,6 +75,18 @@
     {
      "appearance": "luminosity",
      "value": "dark"
+    }
+   ]
+  },
+  {
+   "size": "29",
+   "scale": "2x",
+   "idiom": "iphone",
+   "filename": "AppIcon-58-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
     }
    ]
   },
@@ -73,6 +109,18 @@
    ]
   },
   {
+   "size": "29",
+   "scale": "3x",
+   "idiom": "iphone",
+   "filename": "AppIcon-87-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
+    }
+   ]
+  },
+  {
    "size": "40",
    "scale": "2x",
    "idiom": "iphone",
@@ -92,6 +140,18 @@
   },
   {
    "size": "40",
+   "scale": "2x",
+   "idiom": "iphone",
+   "filename": "AppIcon-80-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
+    }
+   ]
+  },
+  {
+   "size": "40",
    "scale": "3x",
    "idiom": "iphone",
    "filename": "AppIcon-120.png"
@@ -105,6 +165,18 @@
     {
      "appearance": "luminosity",
      "value": "dark"
+    }
+   ]
+  },
+  {
+   "size": "40",
+   "scale": "3x",
+   "idiom": "iphone",
+   "filename": "AppIcon-120-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
     }
    ]
   },
@@ -123,6 +195,18 @@
     {
      "appearance": "luminosity",
      "value": "dark"
+    }
+   ]
+  },
+  {
+   "size": "60",
+   "scale": "2x",
+   "idiom": "iphone",
+   "filename": "AppIcon-120-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
     }
    ]
   },
@@ -141,6 +225,18 @@
     {
      "appearance": "luminosity",
      "value": "dark"
+    }
+   ]
+  },
+  {
+   "size": "60",
+   "scale": "3x",
+   "idiom": "iphone",
+   "filename": "AppIcon-180-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
     }
    ]
   },
@@ -164,6 +260,18 @@
   },
   {
    "size": "20",
+   "scale": "2x",
+   "idiom": "ipad",
+   "filename": "AppIcon-40-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
+    }
+   ]
+  },
+  {
+   "size": "20",
    "scale": "1x",
    "idiom": "ipad",
    "filename": "AppIcon-20.png"
@@ -177,6 +285,18 @@
     {
      "appearance": "luminosity",
      "value": "dark"
+    }
+   ]
+  },
+  {
+   "size": "20",
+   "scale": "1x",
+   "idiom": "ipad",
+   "filename": "AppIcon-20-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
     }
    ]
   },
@@ -200,6 +320,18 @@
   },
   {
    "size": "29",
+   "scale": "2x",
+   "idiom": "ipad",
+   "filename": "AppIcon-58-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
+    }
+   ]
+  },
+  {
+   "size": "29",
    "scale": "1x",
    "idiom": "ipad",
    "filename": "AppIcon-29.png"
@@ -213,6 +345,18 @@
     {
      "appearance": "luminosity",
      "value": "dark"
+    }
+   ]
+  },
+  {
+   "size": "29",
+   "scale": "1x",
+   "idiom": "ipad",
+   "filename": "AppIcon-29-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
     }
    ]
   },
@@ -236,6 +380,18 @@
   },
   {
    "size": "40",
+   "scale": "2x",
+   "idiom": "ipad",
+   "filename": "AppIcon-80-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
+    }
+   ]
+  },
+  {
+   "size": "40",
    "scale": "1x",
    "idiom": "ipad",
    "filename": "AppIcon-40.png"
@@ -249,6 +405,18 @@
     {
      "appearance": "luminosity",
      "value": "dark"
+    }
+   ]
+  },
+  {
+   "size": "40",
+   "scale": "1x",
+   "idiom": "ipad",
+   "filename": "AppIcon-40-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
     }
    ]
   },
@@ -272,6 +440,18 @@
   },
   {
    "size": "76",
+   "scale": "2x",
+   "idiom": "ipad",
+   "filename": "AppIcon-152-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
+    }
+   ]
+  },
+  {
+   "size": "76",
    "scale": "1x",
    "idiom": "ipad",
    "filename": "AppIcon-76.png"
@@ -285,6 +465,18 @@
     {
      "appearance": "luminosity",
      "value": "dark"
+    }
+   ]
+  },
+  {
+   "size": "76",
+   "scale": "1x",
+   "idiom": "ipad",
+   "filename": "AppIcon-76-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
     }
    ]
   },
@@ -307,6 +499,18 @@
    ]
   },
   {
+   "size": "83.5",
+   "scale": "2x",
+   "idiom": "ipad",
+   "filename": "AppIcon-167-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
+    }
+   ]
+  },
+  {
    "size": "1024x1024",
    "scale": "1x",
    "idiom": "ios-marketing",
@@ -321,6 +525,18 @@
     {
      "appearance": "luminosity",
      "value": "dark"
+    }
+   ]
+  },
+  {
+   "size": "1024x1024",
+   "scale": "1x",
+   "idiom": "ios-marketing",
+   "filename": "AppIcon-1024-tinted.png",
+   "appearances": [
+    {
+     "appearance": "luminosity",
+     "value": "tinted"
     }
    ]
   }

@@ -123,10 +123,39 @@ def make_icon(theme):
 
     return img.convert("RGB").resize((1024, 1024), Image.LANCZOS)
 
+
+def make_transparent_icon():
+    # Clear / dark / tinted : symbole simple sur fond transparent (glyphe plein)
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    cx = S // 2
+    shield = []
+    shield += bez((cx, 410), (cx + 120, 505), (cx + 260, 525), (cx + 420, 525), 50)
+    shield += [(cx + 420, 800)]
+    shield += bez((cx + 420, 800), (cx + 420, 1170), (cx + 250, 1435), (cx, 1570), 90)
+    shield += bez((cx, 1570), (cx - 250, 1435), (cx - 420, 1170), (cx - 420, 800), 90)
+    shield += [(cx - 420, 525)]
+    shield += bez((cx - 420, 525), (cx - 260, 525), (cx - 120, 505), (cx, 410), 50)
+    shmask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(shmask).polygon(shield, fill=255)
+    arrow = Image.new("L", (S, S), 0)
+    ad = ImageDraw.Draw(arrow)
+    sw = 150
+    ad.rounded_rectangle((cx - sw//2, 680, cx + sw//2, 1140), radius=sw//2, fill=255)
+    ad.polygon([(cx - 210, 1080), (cx, 1320), (cx + 210, 1080)], fill=255)
+    alpha = ImageChops.subtract(shmask, arrow)
+    # glyphe blanc plein, net, sans degrade
+    fill = Image.new("RGBA", (S, S), (245, 250, 255, 255))
+    fill.putalpha(alpha)
+    img = Image.alpha_composite(img, fill)
+    return img.resize((1024, 1024), Image.LANCZOS)
+
 light = make_icon("light")
-dark = make_icon("dark")
+dark = make_icon("dark").convert("RGB")
+tinted = make_transparent_icon()
+dark_t = make_transparent_icon()
 light.save(os.path.join(IOS, "AppIcon-1024.png"), optimize=True)
-dark.save(os.path.join(IOS, "AppIcon-1024-dark.png"), optimize=True)
+dark_t.save(os.path.join(IOS, "AppIcon-1024-dark.png"), optimize=True)
+tinted.save(os.path.join(IOS, "AppIcon-1024-tinted.png"), optimize=True)
 
 # --- AppIcon.appiconset (light + dark) ---
 io = os.path.join(XC, "AppIcon.appiconset")
@@ -155,15 +184,21 @@ def save_sz(img, px, suffix):
 for size, scale, idiom, px in specs:
     fn = save_sz(light, px, "")
     entries.append({"size": size, "scale": scale, "idiom": idiom, "filename": fn})
-    dfn = save_sz(dark, px, "-dark")
+    dfn = save_sz(dark_t, px, "-dark")
     entries.append({"size": size, "scale": scale, "idiom": idiom, "filename": dfn,
                     "appearances": [{"appearance": "luminosity", "value": "dark"}]})
+    tfn = save_sz(tinted, px, "-tinted")
+    entries.append({"size": size, "scale": scale, "idiom": idiom, "filename": tfn,
+                    "appearances": [{"appearance": "luminosity", "value": "tinted"}]})
 for idiom in ("ios-marketing",):
     fn = save_sz(light, 1024, "")
     entries.append({"size": "1024x1024", "scale": "1x", "idiom": idiom, "filename": fn})
-    dfn = save_sz(dark, 1024, "-dark")
+    dfn = save_sz(dark_t, 1024, "-dark")
     entries.append({"size": "1024x1024", "scale": "1x", "idiom": idiom, "filename": dfn,
                     "appearances": [{"appearance": "luminosity", "value": "dark"}]})
+    tfn = save_sz(tinted, 1024, "-tinted")
+    entries.append({"size": "1024x1024", "scale": "1x", "idiom": idiom, "filename": tfn,
+                    "appearances": [{"appearance": "luminosity", "value": "tinted"}]})
 json.dump({"images": entries, "info": {"author": "xcode", "version": 1}},
           open(os.path.join(io, "Contents.json"), "w"), indent=1)
 
