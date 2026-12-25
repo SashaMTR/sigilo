@@ -19,7 +19,7 @@ int main(void) {
     k2_free(d); free(b);
     snprintf(path, sizeof path, "%s/kd.txt", kdir);
     b = rd(path, &n); d = k2_decode_any(b, n);
-    CHECK(d && strstr(d, "https://a.example/\nhttps://b.example/\nhttps://c.example/"), "[K$]/[M$] -> lignes");
+    CHECK(d && strstr(d, "https://a.example/\nhttps://b.example/\nhttps://c.example/"), "[K$]/[M$] -> lines");
     k2_free(d); free(b);
     snprintf(path, sizeof path, "%s/b64json.txt", kdir);
     b = rd(path, &n); d = k2_decode_any(b, n);

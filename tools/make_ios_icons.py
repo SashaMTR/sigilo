@@ -49,7 +49,7 @@ def make_icon(theme):
     cx = S // 2
     mask = Image.new("L", (S, S), 0)
 
-    # --- bouclier (bords arrondis via lignes epaisses) ---
+    # --- shield (rounded edges via thick lines) ---
     shield = []
     shield += bez((cx, 410), (cx + 120, 505), (cx + 260, 525), (cx + 420, 525), 50)
     shield += [(cx + 420, 800)]
@@ -58,19 +58,19 @@ def make_icon(theme):
     shield += [(cx - 420, 525)]
     shield += bez((cx - 420, 525), (cx - 260, 525), (cx - 120, 505), (cx, 410), 50)
 
-    # lueur externe
+    # outer glow
     glow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     ImageDraw.Draw(glow).polygon(shield, fill=(120, 235, 255, 150 if light else 120))
     glow = glow.filter(ImageFilter.GaussianBlur(90))
     img = Image.alpha_composite(img, glow)
 
-    # ombre portee
+    # drop shadow
     sh = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     ImageDraw.Draw(sh).polygon([(x, y + 44) for x, y in shield], fill=(10, 18, 60, 70 if light else 150))
     sh = sh.filter(ImageFilter.GaussianBlur(55))
     img = Image.alpha_composite(img, sh)
 
-    # verre translucide : degrade semi-transparent
+    # translucent glass: semi-transparent gradient
     ImageDraw.Draw(mask).polygon(shield, fill=255)
     glass = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     gp = glass.load()
@@ -85,12 +85,12 @@ def make_icon(theme):
     glass.putalpha(ImageChops.multiply(glass.getchannel("A"), mask))
     img = Image.alpha_composite(img, glass)
 
-    # contour lumineux
+    # bright outline
     edge = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     ImageDraw.Draw(edge).line(shield + [shield[0]], fill=(255, 255, 255, 235 if light else 200), width=16, joint="curve")
     img = Image.alpha_composite(img, edge)
 
-    # --- fleche d'installation ---
+    # --- install arrow ---
     arrow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     ad = ImageDraw.Draw(arrow)
     sw = 124
@@ -125,7 +125,7 @@ def make_icon(theme):
 
 
 def make_transparent_icon():
-    # Clear / dark / tinted : symbole simple sur fond transparent (glyphe plein)
+    # Clear / dark / tinted: simple symbol on transparent background (solid glyph)
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     cx = S // 2
     shield = []
@@ -143,7 +143,7 @@ def make_transparent_icon():
     ad.rounded_rectangle((cx - sw//2, 680, cx + sw//2, 1140), radius=sw//2, fill=255)
     ad.polygon([(cx - 210, 1080), (cx, 1320), (cx + 210, 1080)], fill=255)
     alpha = ImageChops.subtract(shmask, arrow)
-    # glyphe blanc plein, net, sans degrade
+    # solid white glyph, crisp, no gradient
     fill = Image.new("RGBA", (S, S), (245, 250, 255, 255))
     fill.putalpha(alpha)
     img = Image.alpha_composite(img, fill)
@@ -202,7 +202,7 @@ for idiom in ("ios-marketing",):
 json.dump({"images": entries, "info": {"author": "xcode", "version": 1}},
           open(os.path.join(io, "Contents.json"), "w"), indent=1)
 
-# --- PNG a plat (fallback + iOS < 18) ---
+# --- flat PNG (fallback + iOS < 18) ---
 flat = {
     "AppIcon60x60@2x.png": light.resize((120, 120), Image.LANCZOS),
     "AppIcon60x60@3x.png": light.resize((180, 180), Image.LANCZOS),

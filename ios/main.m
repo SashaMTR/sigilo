@@ -791,7 +791,7 @@ static UIColor *sig_stroke_color(void) {
     }];
 }
 
-#pragma mark - Theme App Store (concept 1, dynamique clair/sombre)
+#pragma mark - App Store theme (concept 1, dynamic light/dark)
 
 static UIColor *sig_page_card_color(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
@@ -896,6 +896,34 @@ static UIColor *sig_separator_color(void) {
     [super traitCollectionDidChange:prev];
     [self setNeedsLayout];
 }
+// Slow glow drift (12-18 s, back and forth). Disabled when Reduce Motion is on.
+- (void)sig_startGlow {
+    if (UIAccessibilityIsReduceMotionEnabled()) return;
+    for (CALayer *l in @[_glowA, _glowB, _glowC]) {
+        [l removeAnimationForKey:@"sigGlow"];
+    }
+    void (^drift)(CALayer *, NSString *, CGFloat, CGFloat, CFTimeInterval) =
+    ^(CALayer *l, NSString *key, CGFloat from, CGFloat to, CFTimeInterval dur) {
+        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:key];
+        a.fromValue = @(from); a.toValue = @(to);
+        a.duration = dur;
+        a.autoreverses = YES;
+        a.repeatCount = HUGE_VALF;
+        a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        a.removedOnCompletion = NO;
+        [l addAnimation:a forKey:@"sigGlow"];
+    };
+    drift(_glowA, @"transform.translation.x", -22, 22, 15.0);
+    drift(_glowB, @"transform.translation.x", 18, -18, 18.0);
+    drift(_glowC, @"transform.translation.y", -14, 12, 13.0);
+}
+- (void)sig_stopGlow {
+    for (CALayer *l in @[_glowA, _glowB, _glowC]) [l removeAnimationForKey:@"sigGlow"];
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) [self sig_startGlow]; else [self sig_stopGlow];
+}
 @end
 
 static void sig_apply_bg(UIViewController *vc) {
@@ -933,7 +961,7 @@ static void sig_apply_bg(UIViewController *vc) {
 }
 @end
 
-#pragma mark - Barre de recherche capsule (design plat, sans verre)
+#pragma mark - Capsule search bar (flat design, no glass)
 
 @interface SigSearchBar : UIView <UITextFieldDelegate>
 @property (nonatomic, copy) void (^onChange)(NSString *query);
@@ -1115,6 +1143,38 @@ static void sig_style_cell(UITableViewCell *c) {
     CGFloat tw = self.card.bounds.size.width - tx - (pillW > 0 ? pillW + 20 : 12);
     self.nameLabel.frame = CGRectMake(tx, 11, tw, 20);
     self.subLabel.frame = CGRectMake(tx, 32, tw, 15);
+}
+// Press feedback: the card slightly shrinks then springs back.
+- (void)setHighlighted:(BOOL)highlighted animated:(BOOL)animated {
+    [super setHighlighted:highlighted animated:animated];
+    if (UIAccessibilityIsReduceMotionEnabled()) { self.card.transform = CGAffineTransformIdentity; return; }
+    if (highlighted) {
+        [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
+            self.card.transform = CGAffineTransformScale(CGAffineTransformIdentity, 0.97, 0.97);
+        } completion:nil];
+    } else {
+        [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            self.card.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
+}
+- (void)sig_playEntranceDelay:(NSTimeInterval)delay {
+    if (UIAccessibilityIsReduceMotionEnabled()) { self.card.alpha = 1; self.card.transform = CGAffineTransformIdentity; return; }
+    self.card.alpha = 0;
+    self.card.transform = CGAffineTransformTranslate(CGAffineTransformIdentity, 0, 12);
+    [UIView animateWithDuration:0.42 delay:delay usingSpringWithDamping:0.86 initialSpringVelocity:0.4 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.card.alpha = 1;
+        self.card.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+- (void)sig_setIcon:(UIImage *)img animated:(BOOL)animated {
+    self.icon.image = img;
+    [self.icon.layer removeAnimationForKey:@"sigIconFade"];
+    if (!animated || UIAccessibilityIsReduceMotionEnabled() || img == nil) { self.icon.alpha = 1; return; }
+    self.icon.alpha = 0;
+    [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.icon.alpha = 1;
+    } completion:nil];
 }
 @end
 
@@ -1835,7 +1895,7 @@ static BOOL sig_app_is_installed(SigApp *a, NSDictionary *sets) {
             if (sig_matches_tracked(a, tr)) return YES;
         }
         if (bidHit) return NO; // bundle id installed but another variant/mod: not installed
-        if (![b hasPrefix:@"com.unknown."]) return NO; // bundle id exploitable : le nom seul ne suffit pas
+        if (![b hasPrefix:@"com.unknown."]) return NO; // usable bundle id: the name alone is not enough
     }
     // Name fallback only when the catalog has no reliable bundle id.
     NSString *n = sig_norm_name(a.name ?: @"");
@@ -2216,6 +2276,8 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     self.plusBtn.layer.shadowRadius = 6;
     self.plusBtn.layer.shadowOffset = CGSizeMake(0, 2);
     [self.plusBtn addTarget:self action:@selector(plusTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.plusBtn addTarget:self action:@selector(sig_plusDown) forControlEvents:UIControlEventTouchDown];
+    [self.plusBtn addTarget:self action:@selector(sig_plusUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [self.view addSubview:self.plusBtn];
     self.search = [[SigSearchBar alloc] init];
     __weak SourcesViewController *weakSelf = self;
@@ -2499,6 +2561,18 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     sig_alert(self, T(@"Sources ajoutées"), skipped ? [NSString stringWithFormat:T(@"%ld ajoutée(s), %ld déjà présente(s)."), (long)added, (long)skipped] : [NSString stringWithFormat:T(@"%ld source(s) ajoutée(s)."), (long)added]);
 }
 
+- (void)sig_plusDown {
+    if (UIAccessibilityIsReduceMotionEnabled()) return;
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
+        self.plusBtn.transform = CGAffineTransformScale(CGAffineTransformIdentity, 0.88, 0.88);
+    } completion:nil];
+}
+- (void)sig_plusUp {
+    if (UIAccessibilityIsReduceMotionEnabled()) { self.plusBtn.transform = CGAffineTransformIdentity; return; }
+    [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.7 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.plusBtn.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
 - (void)plusTapped {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Sources") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
     NSInteger clipCount = [self clipboardURLCount];
@@ -2863,6 +2937,16 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     if (self.sourceErrors.count) st = [st stringByAppendingFormat:@" · %@", [self.sourceErrors componentsJoinedByString:@", "]];
     self.sectionLabel.text = [st uppercaseStringWithLocale:NSLocale.currentLocale];
     [self.table reloadData];
+    // Staggered entrance for visible cards (from the top).
+    if (!UIAccessibilityIsReduceMotionEnabled() && !self.table.isDragging && !self.table.isDecelerating) {
+        NSArray<NSIndexPath *> *vis = [self.table indexPathsForVisibleRows];
+        for (NSIndexPath *ip in vis) {
+            SigAppCell *c = (SigAppCell *)[self.table cellForRowAtIndexPath:ip];
+            if (![c isKindOfClass:SigAppCell.class]) continue;
+            NSTimeInterval d = MIN(0.018 * (double)ip.row, 0.20);
+            [c sig_playEntranceDelay:d];
+        }
+    }
 }
 
 - (void)sortApps:(NSMutableArray<SigApp *> *)out {
@@ -2921,17 +3005,17 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
         c.pill.backgroundColor = sig_pill_bg_color();
     }
     [c setNeedsLayout];
-    c.icon.image = [SigIconLoader tile:nil size:48 symbol:@"square.grid.2x2"];
+    [c sig_setIcon:[SigIconLoader tile:nil size:48 symbol:@"square.grid.2x2"] animated:NO];
     if (a.iconURL.length) {
         UIImage *hit = [SigIconLoader cached:a.iconURL];
-        if (hit) c.icon.image = [SigIconLoader tile:hit size:48 symbol:nil];
+        if (hit) [c sig_setIcon:[SigIconLoader tile:hit size:48 symbol:nil] animated:NO];
         else {
             NSString *url = a.iconURL;
             __weak SigAppCell *wc = c;
             [SigIconLoader load:url completion:^(UIImage *img) {
                 if (!img) return;
                 NSIndexPath *cur = [tv indexPathForCell:wc];
-                if (cur && self.filtered[(NSUInteger)cur.row].first == a) wc.icon.image = [SigIconLoader tile:img size:48 symbol:nil];
+                if (cur && self.filtered[(NSUInteger)cur.row].first == a) [wc sig_setIcon:[SigIconLoader tile:img size:48 symbol:nil] animated:YES];
             }];
         }
     }
@@ -3385,6 +3469,15 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     self.nameLabel.frame = CGRectMake(72, 9, MAX(tw, 40), 20);
     self.subLabel.frame = CGRectMake(72, 42, cw - 72 - 12, ch - 42 - 5);
 }
+- (void)sig_setIcon:(UIImage *)img animated:(BOOL)animated {
+    self.icon.image = img;
+    [self.icon.layer removeAnimationForKey:@"sigIconFade"];
+    if (!animated || UIAccessibilityIsReduceMotionEnabled() || img == nil) { self.icon.alpha = 1; return; }
+    self.icon.alpha = 0;
+    [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.icon.alpha = 1;
+    } completion:nil];
+}
 @end
 
 @interface UpdateViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
@@ -3822,16 +3915,23 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     } else {
         c.subLabel.text = [NSString stringWithFormat:T(@"%@ • hors sources"), it.installedVersion.length ? it.installedVersion : @"?"];
     }
-    c.icon.image = [SigIconLoader tile:nil size:48 symbol:@"app"];
+    if ([c respondsToSelector:@selector(sig_setIcon:animated:)]) [c sig_setIcon:[SigIconLoader tile:nil size:48 symbol:@"app"] animated:NO];
+    else c.icon.image = [SigIconLoader tile:nil size:48 symbol:@"app"];
     NSString *iconURL = it.app.iconURL.length ? it.app.iconURL : it.iconURL;
     if (iconURL.length) {
         UIImage *hit = [SigIconLoader cached:iconURL];
-        if (hit) c.icon.image = [SigIconLoader tile:hit size:48 symbol:nil];
+        if (hit) {
+            if ([c respondsToSelector:@selector(sig_setIcon:animated:)]) [c sig_setIcon:[SigIconLoader tile:hit size:48 symbol:nil] animated:NO];
+            else c.icon.image = [SigIconLoader tile:hit size:48 symbol:nil];
+        }
         else {
             __weak SigUpdateCell *wc = c;
             NSString *expected = it.name;
             [SigIconLoader load:iconURL completion:^(UIImage *img) {
-                if (img && [wc.nameLabel.text isEqualToString:expected]) wc.icon.image = [SigIconLoader tile:img size:48 symbol:nil];
+                if (img && [wc.nameLabel.text isEqualToString:expected]) {
+                    if ([wc respondsToSelector:@selector(sig_setIcon:animated:)]) [wc sig_setIcon:[SigIconLoader tile:img size:48 symbol:nil] animated:YES];
+                    else wc.icon.image = [SigIconLoader tile:img size:48 symbol:nil];
+                }
             }];
         }
     }
@@ -4653,6 +4753,24 @@ static NSTimeInterval g_sig_update_last_check = 0;
     // iOS 26+: let the native UITabBar adopt Liquid Glass (floating capsule bar).
     if (![NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){26, 0, 0}])
         self.tabBar.backgroundColor = sig_tabbar_bg_color();
+}
+// Crossfade between tabs (snapshot fades out over the new tab to avoid a flash).
+- (void)setSelectedIndex:(NSUInteger)selectedIndex {
+    if (selectedIndex == self.selectedIndex || !self.isViewLoaded || UIAccessibilityIsReduceMotionEnabled()) {
+        [super setSelectedIndex:selectedIndex];
+        return;
+    }
+    UIView *host = self.view;
+    UIView *snap = [host snapshotViewAfterScreenUpdates:NO];
+    snap.frame = host.bounds;
+    [host addSubview:snap];
+    [super setSelectedIndex:selectedIndex];
+    snap.alpha = 1;
+    [UIView animateWithDuration:0.24 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+        snap.alpha = 0;
+    } completion:^(BOOL finished) {
+        [snap removeFromSuperview];
+    }];
 }
 @end
 
