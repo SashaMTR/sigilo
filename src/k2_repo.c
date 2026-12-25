@@ -35,17 +35,6 @@ static char *xdup(const char *s) {
 static int isws(char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; }
 static const char *skip_ws(const char *p, const char *e) { while (p < e && isws(*p)) p++; return p; }
 
-static const char *find_key(const char *p, const char *e, const char *key) {
-    size_t kl = strlen(key);
-    for (const char *q = p; q + kl + 3 <= e; q++) {
-        if (*q == '"' && memcmp(q + 1, key, kl) == 0 && q[1 + kl] == '"') {
-            const char *r = skip_ws(q + kl + 2, e);
-            if (r < e && *r == ':') return skip_ws(r + 1, e);
-        }
-    }
-    return NULL;
-}
-
 static char *jstr2(const char *p, const char *e, const char **end) {
     if (!p) return NULL;
     p = skip_ws(p, e);
@@ -90,39 +79,47 @@ static char *jstr2(const char *p, const char *e, const char **end) {
     return out;
 }
 
-static char *jstr(const char *p, const char *e) {
-    return jstr2(p, e, NULL);
+/* p points just after the opening quote; returns just after the closing quote */
+static const char *skip_string_end(const char *p, const char *e) {
+    for (;;) {
+        const char *q = memchr(p, '"', (size_t)(e - p));
+        if (!q) return e;
+        const char *b = q;
+        while (b > p && b[-1] == '\\') b--;
+        if (((size_t)(q - b) & 1) == 0) return q + 1;
+        p = q + 1;
+    }
 }
 
-static char *field(const char *p, const char *e, const char *key) {
-    const char *v = find_key(p, e, key);
-    return v ? jstr(v, e) : NULL;
+/* p is inside an array (depth 1); returns just after its closing ']' */
+static const char *skip_to_array_end(const char *p, const char *e) {
+    int depth = 1;
+    while (p < e) {
+        char c = *p;
+        if (c == '"') { p = skip_string_end(p + 1, e); continue; }
+        if (c == '[') depth++;
+        else if (c == ']' && --depth == 0) return p + 1;
+        p++;
+    }
+    return e;
 }
 
 static const char *skip_value(const char *p, const char *e) {
     p = skip_ws(p, e);
     if (p >= e) return e;
-    if (*p == '"') { p++; while (p < e && *p != '"') { if (*p == '\\') p++; p++; } return p < e ? p + 1 : e; }
+    if (*p == '"') return skip_string_end(p + 1, e);
     if (*p == '{' || *p == '[') {
-        char oc = *p, cc = oc == '{' ? '}' : ']'; int depth = 0, instr = 0;
-        for (const char *q = p; q < e; q++) {
-            if (instr) { if (*q == '\\') q++; else if (*q == '"') instr = 0; continue; }
-            if (*q == '"') instr = 1;
-            else if (*q == oc) depth++;
-            else if (*q == cc) { if (--depth == 0) return q + 1; }
+        char oc = *p, cc = oc == '{' ? '}' : ']'; int depth = 0;
+        for (const char *q = p; q < e; ) {
+            char c = *q;
+            if (c == '"') { q = skip_string_end(q + 1, e); continue; }
+            if (c == oc) depth++;
+            else if (c == cc && --depth == 0) return q + 1;
+            q++;
         }
         return e;
     }
     while (p < e && *p != ',' && *p != '}' && *p != ']') p++;
-    return p;
-}
-
-static const char *next_elem(const char *p, const char *e, const char **out_e) {
-    p = skip_ws(p, e);
-    if (p >= e) return NULL;
-    if (*p == ',') p = skip_ws(p + 1, e);
-    if (p >= e) return NULL;
-    *out_e = skip_value(p, e);
     return p;
 }
 
@@ -172,15 +169,34 @@ static const char *parse_app(K2App *a, const char *s, const char *e) {
         else if (key_is(kp, kl, "downloadURL")) a->download_url = xown(jstr2(v, e, &vend));
         else if (key_is(kp, kl, "versions")) {
             if (*v == '[') {
-                const char *ve; const char *vp = next_elem(v + 1, e, &ve);
-                if (vp && *vp == '{') {
-                    v_version = xown(field(vp, ve, "version"));
-                    v_date = xown(field(vp, ve, "date"));
-                    v_build = xown(field(vp, ve, "buildVersion"));
-                    v_vdesc = xown(field(vp, ve, "localizedDescription"));
-                    v_dl = xown(field(vp, ve, "downloadURL"));
-                    const char *sv = find_key(vp, ve, "size");
-                    if (sv) v_size = jstr(sv, ve);
+                const char *q = skip_ws(v + 1, e);
+                if (q < e && *q != ']') {
+                    const char *ve = e;
+                    if (*q == '{') {
+                        const char *vp = q + 1;
+                        for (;;) {
+                            vp = skip_ws(vp, e);
+                            if (vp >= e) { ve = e; break; }
+                            if (*vp == '}') { ve = vp + 1; break; }
+                            if (*vp == ',') { vp++; continue; }
+                            const char *vkp; size_t vkl;
+                            const char *vv = read_key(vp, e, &vkp, &vkl);
+                            if (!vv) { ve = vp; break; }
+                            const char *vvend = NULL;
+                            if (key_is(vkp, vkl, "version")) v_version = xown(jstr2(vv, e, &vvend));
+                            else if (key_is(vkp, vkl, "date")) v_date = xown(jstr2(vv, e, &vvend));
+                            else if (key_is(vkp, vkl, "buildVersion")) v_build = xown(jstr2(vv, e, &vvend));
+                            else if (key_is(vkp, vkl, "localizedDescription")) v_vdesc = xown(jstr2(vv, e, &vvend));
+                            else if (key_is(vkp, vkl, "downloadURL")) v_dl = xown(jstr2(vv, e, &vvend));
+                            else if (key_is(vkp, vkl, "size")) v_size = xown(jstr2(vv, e, &vvend));
+                            vp = vvend ? vvend : skip_value(vv, e);
+                        }
+                    } else {
+                        ve = skip_value(q, e);
+                    }
+                    vend = skip_to_array_end(ve, e);
+                } else if (q < e) {
+                    vend = q + 1;
                 }
             }
         }
@@ -203,26 +219,12 @@ void k2_repo_clear(void) {
     r_name = r_id = r_sub = r_desc = r_web = r_icon = r_header = r_tint = NULL;
 }
 
-int k2_repo_parse(const char *json, size_t n) {
-    if (!json || !n) return 0;
-    const char *s = json, *e = json + n;
-    k2_repo_clear();
-    arena_cap = n * 2 + 4096;
-    arena = malloc(arena_cap);
-    if (!arena) abort();
-    arena_used = 0;
-    r_name = xown(field(s, e, "name")); r_id = xown(field(s, e, "identifier"));
-    r_sub = xown(field(s, e, "subtitle")); r_desc = xown(field(s, e, "description"));
-    r_web = xown(field(s, e, "website")); r_icon = xown(field(s, e, "iconURL"));
-    r_header = xown(field(s, e, "headerURL")); r_tint = xown(field(s, e, "tintColor"));
-    const char *ap = find_key(s, e, "apps");
-    if (!ap || *ap != '[') { k2_repo_clear(); return 0; }
-    const char *p = ap + 1;
+static const char *parse_apps_array(const char *p, const char *e) {
     while (p < e) {
         p = skip_ws(p, e);
         if (p >= e) break;
         if (*p == ',') { p++; continue; }
-        if (*p == ']') break;
+        if (*p == ']') return p + 1;
         if (*p == '{') {
             if (n_apps == cap_apps) {
                 cap_apps = cap_apps ? cap_apps * 2 : 64;
@@ -238,7 +240,45 @@ int k2_repo_parse(const char *json, size_t n) {
         if (p < e && *p == ',') p++;
         else if (p >= e || *p == ']') break;
     }
-    if (!n_apps) { k2_repo_clear(); return 0; }
+    return p;
+}
+
+int k2_repo_parse(const char *json, size_t n) {
+    if (!json || !n) return 0;
+    const char *s = json, *e = json + n;
+    k2_repo_clear();
+    arena_cap = n * 2 + 4096;
+    arena = malloc(arena_cap);
+    if (!arena) abort();
+    arena_used = 0;
+    const char *p = skip_ws(s, e);
+    if (p >= e || *p != '{') { k2_repo_clear(); return 0; }
+    p++;
+    int seen_apps = 0;
+    for (;;) {
+        p = skip_ws(p, e);
+        if (p >= e || *p == '}') break;
+        if (*p == ',') { p++; continue; }
+        const char *kp; size_t kl;
+        const char *v = read_key(p, e, &kp, &kl);
+        if (!v) break;
+        const char *vend = NULL;
+        if (key_is(kp, kl, "name")) r_name = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "identifier")) r_id = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "subtitle")) r_sub = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "description")) r_desc = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "website")) r_web = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "iconURL")) r_icon = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "headerURL")) r_header = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "tintColor")) r_tint = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "apps") && *v == '[') {
+            seen_apps = 1;
+            p = parse_apps_array(v + 1, e);
+            break;
+        }
+        p = vend ? vend : skip_value(v, e);
+    }
+    if (!seen_apps || !n_apps) { k2_repo_clear(); return 0; }
     return n_apps;
 }
 
