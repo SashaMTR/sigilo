@@ -2091,6 +2091,47 @@ static void sig_tracked_save(NSDictionary *d) {
     [NSUserDefaults.standardUserDefaults setObject:d forKey:kSigTrackedKey];
     [NSUserDefaults.standardUserDefaults synchronize];
 }
+// Unique URL scheme per app signed by Sigilo (sigilo-check-01..49), declared in
+// LSApplicationQueriesSchemes: canOpenURL tells whether the app is still installed.
+#define SIG_PROBE_SLOTS 49
+static NSString *const kSigSlotsKey = @"sigilo_probe_slots_v1";
+static NSString *sig_slot_scheme(int slot) { return [NSString stringWithFormat:@"sigilo-check-%02d", slot]; }
+static NSMutableDictionary *sig_slots_all(void) {
+    NSDictionary *d = [NSUserDefaults.standardUserDefaults dictionaryForKey:kSigSlotsKey];
+    return d ? [d mutableCopy] : [NSMutableDictionary dictionary];
+}
+static void sig_slots_save(NSDictionary *d) {
+    [NSUserDefaults.standardUserDefaults setObject:d forKey:kSigSlotsKey];
+    [NSUserDefaults.standardUserDefaults synchronize];
+}
+static int sig_slot_alloc(NSString *bid) {
+    if (!bid.length) return 0;
+    NSString *k = bid.lowercaseString;
+    NSMutableDictionary *m = sig_slots_all();
+    NSNumber *cur = m[k];
+    if (cur) return cur.intValue;
+    NSMutableSet *used = [NSMutableSet set];
+    for (NSNumber *n in m.allValues) [used addObject:n];
+    for (int i = 1; i <= SIG_PROBE_SLOTS; i++) {
+        if ([used containsObject:@(i)]) continue;
+        m[k] = @(i);
+        sig_slots_save(m);
+        return i;
+    }
+    return 0;
+}
+static NSString *sig_slot_scheme_for_bid(NSString *bid) {
+    if (!bid.length) return nil;
+    NSNumber *n = sig_slots_all()[bid.lowercaseString];
+    return n ? sig_slot_scheme(n.intValue) : nil;
+}
+static void sig_slot_free(NSString *bid) {
+    if (!bid.length) return;
+    NSMutableDictionary *m = sig_slots_all();
+    if (!m[bid.lowercaseString]) return;
+    [m removeObjectForKey:bid.lowercaseString];
+    sig_slots_save(m);
+}
 static void sig_tracked_set(NSString *bid, NSString *name, NSString *version, NSString *iconURL) {
     if (!bid.length || [bid hasPrefix:@"com.apple."] || [bid isEqualToString:@"io.sigilo.app"]) return;
     NSString *k = bid.lowercaseString;
@@ -2101,6 +2142,8 @@ static void sig_tracked_set(NSString *bid, NSString *name, NSString *version, NS
     if (name.length) e[@"name"] = name; else if (!e[@"name"]) e[@"name"] = bid;
     if (version.length) e[@"version"] = version; else if (!e[@"version"]) e[@"version"] = @"";
     if (iconURL.length) e[@"iconURL"] = iconURL; else if (!e[@"iconURL"]) e[@"iconURL"] = @"";
+    NSString *ps = sig_slot_scheme_for_bid(k);
+    if (ps.length) e[@"probeScheme"] = ps;
     if (![e[@"sourceName"] length]) {
         for (SigApp *ca in sig_catalog_shared()) {
             if (![ca.bundleId.lowercaseString isEqualToString:k]) continue;
@@ -2112,81 +2155,27 @@ static void sig_tracked_set(NSString *bid, NSString *name, NSString *version, NS
     all[k] = e;
     sig_tracked_save(all);
 }
-// Per-bundle installation probes. v1.19 called applicationProxyForIdentifier: on
-// LSApplicationWorkspace, which does not have it (it is a +[LSApplicationProxy] method),
-// so the state was always unknown and uninstalled apps stayed tracked.
-static int sig_probe_lsproxy(NSString *bid) {
-    Class pcls = NSClassFromString(@"LSApplicationProxy");
-    SEL sel = NSSelectorFromString(@"applicationProxyForIdentifier:");
-    if (!pcls || !sel || ![pcls respondsToSelector:sel]) return -1;
-    id (*fn)(id, SEL, NSString *) = (id (*)(id, SEL, NSString *))(void *)[pcls methodForSelector:sel];
-    id proxy = nil;
-    @try { proxy = fn((id)pcls, sel, bid); } @catch (NSException *e) { proxy = nil; }
-    if (!proxy) return 0;
-    SEL isel = NSSelectorFromString(@"isInstalled");
-    if ([proxy respondsToSelector:isel]) {
-        BOOL (*ifn)(id, SEL) = (BOOL (*)(id, SEL))(void *)[proxy methodForSelector:isel];
-        @try { return ifn(proxy, isel) ? 1 : 0; } @catch (NSException *e) { return 1; }
+// Reliable uninstall detection on iOS 26 (no private API): each app signed by Sigilo
+// carries a unique URL scheme in its Info.plist. canOpenURL answers whether it is installed.
+// 1 = installed, 0 = uninstalled, -1 = no scheme (legacy tracked app) -> never auto-removed.
+static int sig_tracked_installed_state(NSDictionary *tr) {
+    if (![NSThread isMainThread]) return -1;
+    // Calibration: Sigilo itself must answer YES for sigilo://, otherwise canOpenURL is unusable.
+    static int canOpenOK = -1;
+    if (canOpenOK < 0) {
+        NSURL *selfURL = [NSURL URLWithString:@"sigilo://"];
+        canOpenOK = (selfURL && [UIApplication.sharedApplication canOpenURL:selfURL]) ? 1 : 0;
+        sig_log_crash([NSString stringWithFormat:@"PROBE canOpenURL calib=%d", canOpenOK]);
     }
-    return 1;
-}
-static int sig_probe_ws_installed(NSString *bid) {
-    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
-    id ws = sig_px_call((id)wsClass, @"defaultWorkspace");
-    if (!ws) return -1;
-    NSArray *bids = sig_px_call(ws, @"installedApplications");
-    if (![bids isKindOfClass:NSArray.class] || !bids.count) return -1;
-    for (id b in bids) {
-        if ([b isKindOfClass:NSString.class] && [(NSString *)b caseInsensitiveCompare:bid] == NSOrderedSame) return 1;
-    }
-    return 0;
-}
-static int sig_probe_mi_single(NSString *bid) {
-    void *h = dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation", RTLD_LAZY | RTLD_LOCAL);
-    void *fn = dlsym(h ?: RTLD_DEFAULT, "MobileInstallationLookup");
-    if (!fn) return -1;
-    for (NSString *type in @[@"User", @"Any"]) {
-        NSDictionary *opts = @{@"BundleIdentifier": bid, @"ApplicationType": type};
-        NSDictionary *apps = nil;
-        @try { apps = ((NSDictionary *(*)(NSDictionary *, void *))fn)(opts, NULL); } @catch (NSException *e) { apps = nil; }
-        if ([apps isKindOfClass:NSDictionary.class] && apps.count) return 1;
-    }
-    return 0;
-}
-// Returns 1 if installed, 0 if positively absent, -1 if querying is unavailable/blocked.
-// Each probe is calibrated with a positive control (io.sigilo.app) and a negative control
-// (nonexistent bundle): only a probe that returns 1 for self and 0 for the fake id is trusted.
-static int sig_bid_installed_state(NSString *bid) {
+    if (canOpenOK != 1) return -1;
+    NSString *bid = tr[@"bundleId"];
     if (!bid.length) return -1;
-    static int (*probe)(NSString *) = NULL;
-    static BOOL calibrated = NO;
-    if (!calibrated) {
-        calibrated = YES;
-        dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY | RTLD_GLOBAL);
-        dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY | RTLD_GLOBAL);
-        struct { const char *name; int (*fn)(NSString *); } cands[] = {
-            {"LSApplicationProxy", sig_probe_lsproxy},
-            {"WS.installedApplications", sig_probe_ws_installed},
-            {"MobileInstallation", sig_probe_mi_single},
-        };
-        for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
-            int selfState = cands[i].fn(@"io.sigilo.app");
-            int sysState = cands[i].fn(@"com.apple.Preferences");
-            int fakeState = cands[i].fn(@"io.sigilo.absent.probe");
-            // Strong calibration: self + a system app must be found, fake must be absent.
-            if (selfState == 1 && sysState == 1 && fakeState == 0) {
-                probe = cands[i].fn;
-                sig_log_crash([NSString stringWithFormat:@"PROBE installed utilise %s", cands[i].name]);
-                break;
-            }
-            sig_log_crash([NSString stringWithFormat:@"PROBE %s rejete (self=%d sys=%d fake=%d)", cands[i].name, selfState, sysState, fakeState]);
-        }
-        if (!probe) sig_log_crash(@"PROBE installed indisponible");
-    }
-    if (!probe) return -1;
-    int st = probe(bid);
-    sig_log_crash([NSString stringWithFormat:@"PROBE %@ -> %d", bid, st]);
-    return st;
+    NSString *scheme = [tr[@"probeScheme"] isKindOfClass:NSString.class] ? tr[@"probeScheme"] : nil;
+    if (!scheme.length) scheme = sig_slot_scheme_for_bid(bid);
+    if (!scheme.length) return -1;
+    NSURL *u = [NSURL URLWithString:[scheme stringByAppendingString:@"://"]];
+    if (!u) return -1;
+    return [UIApplication.sharedApplication canOpenURL:u] ? 1 : 0;
 }
 
 static void sig_tracked_remove(NSString *bid) {
@@ -2341,6 +2330,24 @@ static void sig_sign_zip_cb(void *ctx, double f) {
                 }
                 if (version.length) { info[@"CFBundleShortVersionString"] = version; info[@"CFBundleVersion"] = version; }
                 if (minOS.length) info[@"MinimumOSVersion"] = minOS;
+                // Unique URL scheme used later by Sigilo to detect uninstall via canOpenURL.
+                NSString *finalBid = info[@"CFBundleIdentifier"];
+                int slot = sig_slot_alloc(finalBid);
+                if (slot > 0) {
+                    NSString *scheme = sig_slot_scheme(slot);
+                    NSMutableArray *types = [info[@"CFBundleURLTypes"] isKindOfClass:NSArray.class] ? [info[@"CFBundleURLTypes"] mutableCopy] : [NSMutableArray array];
+                    BOOL dup = NO;
+                    for (NSDictionary *t in types) {
+                        if (![t isKindOfClass:NSDictionary.class]) continue;
+                        id ss = t[@"CFBundleURLSchemes"];
+                        if ([ss isKindOfClass:NSArray.class] && [ss containsObject:scheme]) dup = YES;
+                    }
+                    if (!dup) [types addObject:@{@"CFBundleURLName": @"io.sigilo.track", @"CFBundleURLSchemes": @[scheme]}];
+                    info[@"CFBundleURLTypes"] = types;
+                    sig_log_crash([NSString stringWithFormat:@"INSTALL scheme %@ -> %@", finalBid ?: @"?", scheme]);
+                } else {
+                    sig_log_crash([NSString stringWithFormat:@"INSTALL scheme indisponible %@", finalBid ?: @"?"]);
+                }
                 NSData *pd = [NSPropertyListSerialization dataWithPropertyList:info format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
                 if (![pd writeToFile:plistPath atomically:YES]) err = T(@"Écriture Info.plist échouée");
                 // Extensions (widget, notification service...): their bundle id and entitlements do
@@ -4332,28 +4339,16 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
         NSString *b = [allInst[i][@"bundleId"] lowercaseString];
         if (b.length) pos[b] = @(i);
     }
-    NSDictionary *trackedAll = sig_tracked_all();
-    NSMutableDictionary<NSString *, NSNumber *> *probeStates = [NSMutableDictionary dictionary];
-    NSUInteger trackedPresent = 0;
-    for (NSDictionary *tr in trackedAll.allValues) {
-        NSString *bid = tr[@"bundleId"];
-        if (!bid.length) continue;
-        if (pos[bid.lowercaseString]) { trackedPresent++; continue; }
-        int st = sig_bid_installed_state(bid);
-        probeStates[bid.lowercaseString] = @(st);
-        if (st == 1) trackedPresent++;
-    }
-    BOOL trustAbsent = probeStates.count > 0 && trackedPresent > 0;
-    if (probeStates.count > 0 && !trustAbsent)
-        sig_log_crash([NSString stringWithFormat:@"TRACKED purge ignoree (aucune app suivie detectee installee, %lu sondees)", (unsigned long)probeStates.count]);
-    for (NSDictionary *tr in trackedAll.allValues) {
+    for (NSDictionary *tr in sig_tracked_all().allValues) {
         NSString *bid = tr[@"bundleId"];
         if (!bid.length) continue;
         NSNumber *pi = pos[bid.lowercaseString];
-        if (!pi && trustAbsent && [probeStates[bid.lowercaseString] intValue] == 0) {
-            // App uninstalled from the iPhone: drop it from tracking so it leaves the Updates list.
+        if (!pi && sig_tracked_installed_state(tr) == 0) {
+            // App uninstalled from the iPhone (its unique URL scheme no longer answers):
+            // drop it from tracking so it leaves the Updates list.
             sig_log_crash([NSString stringWithFormat:@"TRACKED supprime (app absente) %@", bid]);
             sig_tracked_remove(bid);
+            sig_slot_free(bid);
             continue;
         }
         if (pi) {
