@@ -10,23 +10,26 @@ typedef struct {
     long long size;
 } K2App;
 
-static K2App *apps; static int n_apps;
+static K2App *apps; static int n_apps, cap_apps;
 static char *r_name, *r_id, *r_sub, *r_desc, *r_web, *r_icon, *r_header, *r_tint;
-static char **strs; static int n_strs, cap_strs;
+static char *arena; static size_t arena_used, arena_cap;
 
-static char *xown(char *r) {
-    if (!r) return NULL;
-    if (n_strs == cap_strs) {
-        cap_strs = cap_strs ? cap_strs * 2 : 256;
-        strs = realloc(strs, sizeof(char *) * cap_strs); if (!strs) abort();
-    }
-    strs[n_strs++] = r; return r;
+static char *aalloc(size_t len) {
+    if (!arena || arena_used + len > arena_cap) abort();
+    char *r = arena + arena_used;
+    arena_used += len;
+    return r;
 }
+
+/* strings live in one arena owned by the repo; xown/xdup kept for call sites */
+static char *xown(char *r) { return r; }
 
 static char *xdup(const char *s) {
     if (!s) return NULL;
-    char *r = strdup(s); if (!r) abort();
-    return xown(r);
+    size_t l = strlen(s) + 1;
+    char *r = aalloc(l);
+    memcpy(r, s, l);
+    return r;
 }
 
 static int isws(char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; }
@@ -48,14 +51,28 @@ static char *jstr2(const char *p, const char *e, const char **end) {
     p = skip_ws(p, e);
     if (p >= e || *p != '"') return NULL;
     p++;
-    size_t cap = 64, n = 0; char *out = malloc(cap); if (!out) abort();
-    while (p < e && *p != '"') {
+    const char *q = p;
+    while (q < e && *q != '"' && *q != '\\') q++;
+    if (q < e && *q == '"') {
+        if (end) *end = q + 1;
+        size_t len = (size_t)(q - p);
+        char *out = aalloc(len + 1);
+        memcpy(out, p, len);
+        out[len] = 0;
+        return out;
+    }
+    const char *r = p;
+    while (r < e && *r != '"') { if (*r == '\\' && r + 1 < e) r += 2; else r++; }
+    const char *vend = (r < e && *r == '"') ? r + 1 : r;
+    char *out = aalloc((size_t)(r - p) + 1);
+    size_t n = 0;
+    while (p < r) {
         char c = *p++;
-        if (c == '\\' && p < e) {
+        if (c == '\\' && p < r) {
             char x = *p++;
             if (x == 'n') c = '\n'; else if (x == 't') c = '\t'; else if (x == 'r') c = '\r';
             else if (x == 'b') c = '\b'; else if (x == 'f') c = '\f'; else if (x == 'u') {
-                if (p + 4 > e) { p = e; break; }
+                if (p + 4 > r) { p = r; break; }
                 unsigned v = 0;
                 for (int i = 0; i < 4; i++) {
                     char h = p[i]; v <<= 4;
@@ -66,11 +83,10 @@ static char *jstr2(const char *p, const char *e, const char **end) {
                 p += 4; c = v < 0x80 ? (char)v : '?';
             } else c = x;
         }
-        if (n + 2 > cap) { cap *= 2; out = realloc(out, cap); if (!out) abort(); }
         out[n++] = c;
     }
-    if (end) *end = (p < e && *p == '"') ? p + 1 : p;
     out[n] = 0;
+    if (end) *end = vend;
     return out;
 }
 
@@ -128,7 +144,7 @@ static const char *read_key(const char *p, const char *e, const char **kp, size_
     return skip_ws(q + 1, e);
 }
 
-static void parse_app(K2App *a, const char *s, const char *e) {
+static const char *parse_app(K2App *a, const char *s, const char *e) {
     memset(a, 0, sizeof(*a));
     char *dev_name = NULL, *v_version = NULL, *v_date = NULL, *v_build = NULL;
     char *v_vdesc = NULL, *v_dl = NULL, *v_size = NULL;
@@ -174,16 +190,16 @@ static void parse_app(K2App *a, const char *s, const char *e) {
     if (v_version) a->version = v_version;
     if (v_date) a->date = v_date;
     if (v_build) a->build = v_build;
-    if (v_vdesc) a->vdesc = v_vdesc;
+    if (v_vdesc) { a->vdesc = v_vdesc; if (!a->desc) a->desc = v_vdesc; }
     if (v_dl) a->download_url = v_dl;
-    if (v_size) { a->size = atoll(v_size); free(v_size); }
+    if (v_size) a->size = atoll(v_size);
     if (!a->version) a->version = xdup("0");
+    return (p < e && *p == '}') ? p + 1 : p;
 }
 
 void k2_repo_clear(void) {
-    free(apps); apps = NULL; n_apps = 0;
-    for (int i = 0; i < n_strs; i++) free(strs[i]);
-    free(strs); strs = NULL; n_strs = cap_strs = 0;
+    free(apps); apps = NULL; n_apps = cap_apps = 0;
+    free(arena); arena = NULL; arena_used = arena_cap = 0;
     r_name = r_id = r_sub = r_desc = r_web = r_icon = r_header = r_tint = NULL;
 }
 
@@ -191,6 +207,10 @@ int k2_repo_parse(const char *json, size_t n) {
     if (!json || !n) return 0;
     const char *s = json, *e = json + n;
     k2_repo_clear();
+    arena_cap = n * 2 + 4096;
+    arena = malloc(arena_cap);
+    if (!arena) abort();
+    arena_used = 0;
     r_name = xown(field(s, e, "name")); r_id = xown(field(s, e, "identifier"));
     r_sub = xown(field(s, e, "subtitle")); r_desc = xown(field(s, e, "description"));
     r_web = xown(field(s, e, "website")); r_icon = xown(field(s, e, "iconURL"));
@@ -199,15 +219,21 @@ int k2_repo_parse(const char *json, size_t n) {
     if (!ap || *ap != '[') { k2_repo_clear(); return 0; }
     const char *p = ap + 1;
     while (p < e) {
-        const char *oe; const char *el = next_elem(p, e, &oe);
-        if (!el) break;
-        if (*el == '{') {
-            K2App *na = realloc(apps, sizeof(K2App) * (size_t)(n_apps + 1));
-            if (!na) abort();
-            apps = na;
-            parse_app(&apps[n_apps], el, oe); n_apps++;
+        p = skip_ws(p, e);
+        if (p >= e) break;
+        if (*p == ',') { p++; continue; }
+        if (*p == ']') break;
+        if (*p == '{') {
+            if (n_apps == cap_apps) {
+                cap_apps = cap_apps ? cap_apps * 2 : 64;
+                K2App *na = realloc(apps, sizeof(K2App) * (size_t)cap_apps);
+                if (!na) abort();
+                apps = na;
+            }
+            p = parse_app(&apps[n_apps], p, e); n_apps++;
+        } else {
+            p = skip_value(p, e);
         }
-        p = oe;
         p = skip_ws(p, e);
         if (p < e && *p == ',') p++;
         else if (p >= e || *p == ']') break;
