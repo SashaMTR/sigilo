@@ -2171,13 +2171,15 @@ static int sig_bid_installed_state(NSString *bid) {
         };
         for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
             int selfState = cands[i].fn(@"io.sigilo.app");
+            int sysState = cands[i].fn(@"com.apple.Preferences");
             int fakeState = cands[i].fn(@"io.sigilo.absent.probe");
-            if (selfState == 1 && fakeState == 0) {
+            // Strong calibration: self + a system app must be found, fake must be absent.
+            if (selfState == 1 && sysState == 1 && fakeState == 0) {
                 probe = cands[i].fn;
                 sig_log_crash([NSString stringWithFormat:@"PROBE installed utilise %s", cands[i].name]);
                 break;
             }
-            sig_log_crash([NSString stringWithFormat:@"PROBE %s rejete (self=%d fake=%d)", cands[i].name, selfState, fakeState]);
+            sig_log_crash([NSString stringWithFormat:@"PROBE %s rejete (self=%d sys=%d fake=%d)", cands[i].name, selfState, sysState, fakeState]);
         }
         if (!probe) sig_log_crash(@"PROBE installed indisponible");
     }
@@ -4330,11 +4332,25 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
         NSString *b = [allInst[i][@"bundleId"] lowercaseString];
         if (b.length) pos[b] = @(i);
     }
-    for (NSDictionary *tr in sig_tracked_all().allValues) {
+    NSDictionary *trackedAll = sig_tracked_all();
+    NSMutableDictionary<NSString *, NSNumber *> *probeStates = [NSMutableDictionary dictionary];
+    NSUInteger trackedPresent = 0;
+    for (NSDictionary *tr in trackedAll.allValues) {
+        NSString *bid = tr[@"bundleId"];
+        if (!bid.length) continue;
+        if (pos[bid.lowercaseString]) { trackedPresent++; continue; }
+        int st = sig_bid_installed_state(bid);
+        probeStates[bid.lowercaseString] = @(st);
+        if (st == 1) trackedPresent++;
+    }
+    BOOL trustAbsent = probeStates.count > 0 && trackedPresent > 0;
+    if (probeStates.count > 0 && !trustAbsent)
+        sig_log_crash([NSString stringWithFormat:@"TRACKED purge ignoree (aucune app suivie detectee installee, %lu sondees)", (unsigned long)probeStates.count]);
+    for (NSDictionary *tr in trackedAll.allValues) {
         NSString *bid = tr[@"bundleId"];
         if (!bid.length) continue;
         NSNumber *pi = pos[bid.lowercaseString];
-        if (!pi && sig_bid_installed_state(bid) == 0) {
+        if (!pi && trustAbsent && [probeStates[bid.lowercaseString] intValue] == 0) {
             // App uninstalled from the iPhone: drop it from tracking so it leaves the Updates list.
             sig_log_crash([NSString stringWithFormat:@"TRACKED supprime (app absente) %@", bid]);
             sig_tracked_remove(bid);
