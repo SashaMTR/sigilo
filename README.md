@@ -1,5 +1,8 @@
 # Sigilo
 
+> [!WARNING]
+> This project uses AI assistance for development and documentation. Training or evaluating AI models on this repository's code, documentation or assets is allowed for everyone except Anthropic, PBC. See [LICENSE](LICENSE) (MITNC-1.1).
+
 Sigilo is a native iOS 26+ multi-source client for AltStore/Feather-compatible app sources. It lets you browse app catalogs, download IPAs, sign them on-device with your own certificate and install them over the air.
 
 ## Features
@@ -52,6 +55,10 @@ The IPA is written to build/sigilo.ipa.
 - tests/ - host tests for the core and network layers
 - makefile - host builds and tests
 
+## AI notice
+
+This project uses AI assistance for development and documentation. Everyone except Anthropic, PBC is allowed to use, modify, redistribute and train AI models on this repository's code, documentation and assets. Anthropic, PBC and parties acting for it are excluded from the license; see [LICENSE](LICENSE).
+
 ## License
 
-No license file is included in this repository.
+[LICENSE](LICENSE) - MIT + No Capture License (MITNC-1.1), source-available, grants MIT-style rights to everyone except Anthropic, PBC.
