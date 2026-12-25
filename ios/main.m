@@ -3,6 +3,8 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <Security/Security.h>
 #import <AVFoundation/AVFoundation.h>
+#import <UserNotifications/UserNotifications.h>
+#import <BackgroundTasks/BackgroundTasks.h>
 #include <time.h>
 #include <sys/stat.h>
 #include <dlfcn.h>
@@ -1290,6 +1292,76 @@ static NSString *sig_profile_appid(NSString *provPath) {
 }
 
 
+static NSDate *sig_profile_expiry(NSString *provPath) {
+    NSData *d = provPath.length ? [NSData dataWithContentsOfFile:provPath] : nil;
+    if (!d) return nil;
+    const char *b = d.bytes; NSUInteger n = d.length;
+    const char *s = memmem(b, n, "<?xml", 5);
+    const char *e = s ? memmem(s, (size_t)(b + n - s), "</plist>", 8) : NULL;
+    if (!s || !e) return nil;
+    NSData *pd = [NSData dataWithBytes:s length:(NSUInteger)(e + 8 - s)];
+    id pl = [NSPropertyListSerialization propertyListWithData:pd options:0 format:nil error:nil];
+    if (![pl isKindOfClass:NSDictionary.class]) return nil;
+    id exp = pl[@"ExpirationDate"];
+    return [exp isKindOfClass:NSDate.class] ? exp : nil;
+}
+static BOOL sig_cert_is_valid(NSDictionary *cert) {
+    if (!cert) return NO;
+    NSString *prov = sig_cert_path(cert, @"prov");
+    NSDate *exp = sig_profile_expiry(prov);
+    if (exp) return [exp timeIntervalSinceNow] > 0;
+    // No readable profile: still allow if the provision file exists (zsign will decide).
+    return prov.length && [NSFileManager.defaultManager fileExistsAtPath:prov];
+}
+// First non-expired certificate, or nil.
+static NSDictionary *sig_pick_cert(void) {
+    for (NSDictionary *c in sig_certs_load())
+        if (sig_cert_is_valid(c)) return c;
+    return nil;
+}
+static NSString *sig_cert_expiry_text(NSDictionary *cert) {
+    NSDate *exp = sig_profile_expiry(sig_cert_path(cert, @"prov"));
+    if (!exp) return T(@"Expiration inconnue");
+    NSTimeInterval left = [exp timeIntervalSinceNow];
+    if (left <= 0) return [NSString stringWithFormat:T(@"Expiré depuis %ld j"), (long)(-left / 86400.0) + 1];
+    long days = (long)(left / 86400.0);
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateStyle = NSDateFormatterMediumStyle; df.timeStyle = NSDateFormatterNoStyle;
+    return [NSString stringWithFormat:T(@"Expire dans %ld j (%@)"), days, [df stringFromDate:exp]];
+}
+static void sig_schedule_cert_notifications(void) {
+    UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+    NSArray *certs = sig_certs_load();
+    NSMutableArray<NSString *> *remove = [NSMutableArray array];
+    for (NSDictionary *c in certs) {
+        NSString *cid = c[@"id"] ?: @"";
+        if (!cid.length) continue;
+        for (NSString *m in @[@"7d", @"3d", @"1d", @"0h"]) [remove addObject:[NSString stringWithFormat:@"sigilo.cert.%@.%@", cid, m]];
+    }
+    [center removePendingNotificationRequestsWithIdentifiers:remove];
+    [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound) completionHandler:^(BOOL granted, NSError *err) {
+        if (!granted) return;
+        NSDate *now = [NSDate date];
+        for (NSDictionary *c in certs) {
+            NSString *cid = c[@"id"] ?: @"";
+            NSDate *exp = sig_profile_expiry(sig_cert_path(c, @"prov"));
+            if (!cid.length || !exp) continue;
+            NSArray *milestones = @[@"7d", @"3d", @"1d", @"0h"];
+            double before[] = {7 * 86400.0, 3 * 86400.0, 86400.0, 0};
+            for (NSUInteger i = 0; i < milestones.count; i++) {
+                NSTimeInterval fire = [exp timeIntervalSinceDate:now] - before[i];
+                if (fire <= 0) continue;
+                UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+                content.title = T(@"Certificat Sigilo");
+                content.body = [NSString stringWithFormat:T(@"Le certificat « %@ » expire dans %@. Importe un nouveau .p12 + .mobileprovision."), c[@"name"] ?: @"cert", milestones[i]];
+                content.sound = UNNotificationSound.defaultSound;
+                UNTimeIntervalNotificationTrigger *tr = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:fire repeats:NO];
+                UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:[NSString stringWithFormat:@"sigilo.cert.%@.%@", cid, milestones[i]] content:content trigger:tr];
+                [center addNotificationRequest:req withCompletionHandler:nil];
+            }
+        }
+    }];
+}
 static void sig_notify_files(void) {
     [[NSNotificationCenter defaultCenter] postNotificationName:@"SigFilesChanged" object:nil];
 }
@@ -1474,6 +1546,8 @@ static NSDate *sig_parse_date(const char *s) {
 @property (nonatomic, copy) NSString *name, *bundleId, *version, *developer, *iconURL, *downloadURL, *sourceName;
 @property (nonatomic, copy) NSString *dateRaw, *bundleIdLower, *nameLower, *devLower, *sortKey, *groupKey;
 @property (nonatomic, copy) NSString *srcBase, *srcVarKey, *srcVarVer, *srcCoreVer;
+@property (nonatomic, copy) NSString *descText, *subtitle, *sizeText, *versionDesc, *category;
+@property (nonatomic, copy) NSArray<NSString *> *screenshots;
 @property (nonatomic, strong, readonly) NSDate *date;
 - (NSTimeInterval)dateTs;
 @end
@@ -1601,6 +1675,21 @@ static NSArray<SigApp *> *sig_parse_apps(NSData *body, NSString *sourceName) {
         a.devLower = a.developer.length ? a.developer.lowercaseString : @"";
         v = k2_app_get(i, "iconURL"); a.iconURL = v ? [NSString stringWithUTF8String:v] : @"";
         v = k2_app_get(i, "downloadURL"); a.downloadURL = v ? [NSString stringWithUTF8String:v] : @"";
+        v = k2_app_get(i, "localizedDescription"); if (!v) v = k2_app_get(i, "versionDescription");
+        if (v && *v) a.descText = [NSString stringWithUTF8String:v];
+        v = k2_app_get(i, "subtitle"); if (v && *v) a.subtitle = [NSString stringWithUTF8String:v];
+        v = k2_app_get(i, "size"); if (v && *v && atoll(v) > 0) a.sizeText = [NSString stringWithUTF8String:v];
+        v = k2_app_get(i, "versionDescription"); if (v && *v) a.versionDesc = [NSString stringWithUTF8String:v];
+        v = k2_app_get(i, "category"); if (v && *v) a.category = [NSString stringWithUTF8String:v];
+        v = k2_app_get(i, "screenshots"); if (!v) v = k2_app_get(i, "screenshotURLs");
+        if (v && *v) {
+            NSMutableArray<NSString *> *shots = [NSMutableArray array];
+            for (NSString *line in [[NSString stringWithUTF8String:v] componentsSeparatedByString:@"\n"]) {
+                NSString *u = [line stringByTrimmingCharactersInSet:ws];
+                if (u.length && ([u hasPrefix:@"http://"] || [u hasPrefix:@"https://"])) [shots addObject:u];
+            }
+            if (shots.count) a.screenshots = shots;
+        }
         v = k2_app_get(i, "versionDate"); if (v && *v) a.dateRaw = [NSString stringWithUTF8String:v];
         a.sourceName = sourceName;
         if (a.bundleId.length && sourceName.length)
@@ -2123,6 +2212,9 @@ static void sig_replaced_add(NSString *oldBid, NSString *newBid) {
                 if (adhoc) {
                     sig_log_crash([NSString stringWithFormat:@"INSTALL cert ad-hoc (aucun certificat importe)"]);
                     err = T(@"Aucun certificat importé : iOS refuse une app signée ad-hoc. Réglages → + : importe ton .p12 et ton .mobileprovision.");
+                } else if (!sig_cert_is_valid(cert)) {
+                    err = [NSString stringWithFormat:T(@"Certificat expiré : %@. Importe un nouveau .p12 et .mobileprovision dans Réglages."), cert[@"name"] ?: @"cert"];
+                    sig_log_crash([NSString stringWithFormat:@"INSTALL cert EXPIRED %@", cert[@"name"] ?: @"?"]);
                 } else {
                     sig_log_crash([NSString stringWithFormat:@"INSTALL cert %@ p12=%d prov=%@", cert[@"name"] ?: @"?", p12.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:p12], sig_profile_summary(prov)]);
                     __block BOOL ok = NO;
@@ -2195,7 +2287,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     sig_log_crash([NSString stringWithFormat:@"INSTALL sign start %@", path.lastPathComponent ?: @"?"]);
     NSArray *certs = sig_certs_load();
     sig_log_crash([NSString stringWithFormat:@"INSTALL sign certs=%lu first=%@", (unsigned long)certs.count, certs.firstObject[@"name"] ?: @"aucun"]);
-    NSDictionary *cert = certs.firstObject;
+    NSDictionary *cert = sig_pick_cert();
     NSString *tdir = sig_docs(@"Tweaks");
     long dylibs = 0;
     for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:tdir error:nil])
@@ -2345,6 +2437,167 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
             }];
         });
     });
+}
+@end
+
+#pragma mark - App detail
+
+@interface SigAppDetailViewController : UIViewController
+@property (nonatomic, strong) SigApp *app;
+@property (nonatomic, copy) void (^onInstall)(SigApp *app);
+@end
+
+@implementation SigAppDetailViewController
+- (NSString *)formatSize:(NSString *)s {
+    if (!s.length) return @"";
+    double b = s.doubleValue;
+    if (b <= 0) return @"";
+    if (b >= 1024.0 * 1024.0) return [NSString stringWithFormat:@"%.1f Mo", b / (1024.0 * 1024.0)];
+    if (b >= 1024.0) return [NSString stringWithFormat:@"%.0f Ko", b / 1024.0];
+    return [NSString stringWithFormat:@"%.0f o", b];
+}
+- (UILabel *)label:(NSString *)text font:(UIFont *)font color:(UIColor *)color {
+    UILabel *l = [[UILabel alloc] init];
+    l.text = text; l.font = font; l.textColor = color; l.numberOfLines = 0;
+    [l setContentHuggingPriority:UILayoutPriorityDefaultHigh forAxis:UILayoutConstraintAxisVertical];
+    return l;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = self.app.name;
+    sig_apply_bg(self);
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.alwaysBounceVertical = YES;
+    [self.view addSubview:scroll];
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:16],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-24],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.leadingAnchor constant:18],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-18],
+    ]];
+    SigApp *a = self.app;
+    // Header
+    UIStackView *head = [[UIStackView alloc] init];
+    head.axis = UILayoutConstraintAxisHorizontal; head.spacing = 14; head.alignment = UIStackViewAlignmentCenter;
+    UIImageView *icon = [[UIImageView alloc] init];
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    icon.layer.cornerRadius = 18; icon.layer.cornerCurve = kCACornerCurveContinuous; icon.clipsToBounds = YES;
+    icon.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    [NSLayoutConstraint activateConstraints:@[[icon.widthAnchor constraintEqualToConstant:78], [icon.heightAnchor constraintEqualToConstant:78]]];
+    icon.image = [SigIconLoader tile:nil size:78 symbol:@"app.fill"];
+    UIImage *hit = [SigIconLoader cached:a.iconURL];
+    if (hit) icon.image = hit;
+    else if (a.iconURL.length) {
+        [SigIconLoader load:a.iconURL completion:^(UIImage *img) { if (img) icon.image = img; }];
+    }
+    [head addArrangedSubview:icon];
+    UIStackView *titles = [[UIStackView alloc] init];
+    titles.axis = UILayoutConstraintAxisVertical; titles.spacing = 3;
+    [titles addArrangedSubview:[self label:a.name font:[UIFont systemFontOfSize:22 weight:UIFontWeightBold] color:UIColor.labelColor]];
+    if (a.developer.length) [titles addArrangedSubview:[self label:a.developer font:[UIFont systemFontOfSize:15 weight:UIFontWeightMedium] color:UIColor.secondaryLabelColor]];
+    if (a.subtitle.length) [titles addArrangedSubview:[self label:a.subtitle font:[UIFont systemFontOfSize:13 weight:UIFontWeightRegular] color:UIColor.secondaryLabelColor]];
+    [head addArrangedSubview:titles];
+    [stack addArrangedSubview:head];
+    // Action buttons
+    UIButton *install = [UIButton buttonWithType:UIButtonTypeSystem];
+    install.translatesAutoresizingMaskIntoConstraints = NO;
+    [install setTitle:T(@"Installer") forState:UIControlStateNormal];
+    install.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    install.backgroundColor = UIColor.systemBlueColor;
+    install.tintColor = UIColor.whiteColor;
+    install.layer.cornerRadius = 14; install.layer.cornerCurve = kCACornerCurveContinuous;
+    [install.heightAnchor constraintEqualToConstant:48].active = YES;
+    [install addTarget:self action:@selector(installTapped) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:install];
+    UIButton *copy = [UIButton buttonWithType:UIButtonTypeSystem];
+    [copy setTitle:T(@"Copier le lien de téléchargement") forState:UIControlStateNormal];
+    copy.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    [copy addTarget:self action:@selector(copyTapped) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:copy];
+    // Metadata
+    UIStackView *meta = [[UIStackView alloc] init];
+    meta.axis = UILayoutConstraintAxisVertical; meta.spacing = 6;
+    meta.backgroundColor = sig_page_card_color();
+    meta.layoutMargins = UIEdgeInsetsMake(12, 14, 12, 14);
+    meta.layoutMarginsRelativeArrangement = YES;
+    meta.layer.cornerRadius = 16; meta.layer.cornerCurve = kCACornerCurveContinuous;
+    NSMutableArray<NSString *> *rows = [NSMutableArray array];
+    if (a.version.length) [rows addObject:[NSString stringWithFormat:@"%@ : %@", T(@"Version"), a.version]];
+    if (a.date) {
+        NSDateFormatter *df = [[NSDateFormatter alloc] init];
+        df.dateStyle = NSDateFormatterMediumStyle; df.timeStyle = NSDateFormatterNoStyle;
+        [rows addObject:[NSString stringWithFormat:@"%@ : %@", T(@"Date"), [df stringFromDate:a.date]]];
+    }
+    NSString *sz = [self formatSize:a.sizeText];
+    if (sz.length) [rows addObject:[NSString stringWithFormat:@"%@ : %@", T(@"Taille"), sz]];
+    if (a.category.length) [rows addObject:[NSString stringWithFormat:@"%@ : %@", T(@"Catégorie"), a.category]];
+    if (a.sourceName.length) [rows addObject:[NSString stringWithFormat:@"%@ : %@", T(@"Source"), a.sourceName]];
+    if (a.bundleId.length) [rows addObject:[NSString stringWithFormat:@"%@ : %@", T(@"Bundle ID"), a.bundleId]];
+    for (NSString *r in rows)
+        [meta addArrangedSubview:[self label:r font:[UIFont systemFontOfSize:13 weight:UIFontWeightRegular] color:UIColor.secondaryLabelColor]];
+    [stack addArrangedSubview:meta];
+    // Screenshots
+    if (a.screenshots.count) {
+        [stack addArrangedSubview:[self label:T(@"Captures d'écran") font:[UIFont systemFontOfSize:17 weight:UIFontWeightBold] color:UIColor.labelColor]];
+        UIScrollView *hs = [[UIScrollView alloc] init];
+        hs.showsHorizontalScrollIndicator = NO;
+        UIStackView *hstack = [[UIStackView alloc] init];
+        hstack.axis = UILayoutConstraintAxisHorizontal; hstack.spacing = 10;
+        hstack.translatesAutoresizingMaskIntoConstraints = NO;
+        [hs addSubview:hstack];
+        [NSLayoutConstraint activateConstraints:@[
+            [hs.heightAnchor constraintEqualToConstant:400],
+            [hstack.topAnchor constraintEqualToAnchor:hs.contentLayoutGuide.topAnchor],
+            [hstack.bottomAnchor constraintEqualToAnchor:hs.contentLayoutGuide.bottomAnchor],
+            [hstack.leadingAnchor constraintEqualToAnchor:hs.contentLayoutGuide.leadingAnchor],
+            [hstack.trailingAnchor constraintEqualToAnchor:hs.contentLayoutGuide.trailingAnchor],
+            [hstack.heightAnchor constraintEqualToAnchor:hs.frameLayoutGuide.heightAnchor],
+        ]];
+        NSUInteger maxShots = MIN(a.screenshots.count, (NSUInteger)12);
+        for (NSUInteger i = 0; i < maxShots; i++) {
+            NSString *u = a.screenshots[i];
+            UIImageView *iv = [[UIImageView alloc] init];
+            iv.translatesAutoresizingMaskIntoConstraints = NO;
+            iv.contentMode = UIViewContentModeScaleAspectFill;
+            iv.clipsToBounds = YES;
+            iv.backgroundColor = UIColor.secondarySystemBackgroundColor;
+            iv.layer.cornerRadius = 16; iv.layer.cornerCurve = kCACornerCurveContinuous;
+            [NSLayoutConstraint activateConstraints:@[
+                [iv.widthAnchor constraintEqualToConstant:190], [iv.heightAnchor constraintEqualToConstant:400]
+            ]];
+            [hstack addArrangedSubview:iv];
+            [SigIconLoader load:u completion:^(UIImage *img) { if (img) iv.image = img; }];
+        }
+        [stack addArrangedSubview:hs];
+    }
+    // Description
+    NSString *desc = a.descText.length ? a.descText : @"";
+    if (desc.length) {
+        [stack addArrangedSubview:[self label:T(@"Description") font:[UIFont systemFontOfSize:17 weight:UIFontWeightBold] color:UIColor.labelColor]];
+        [stack addArrangedSubview:[self label:desc font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:UIColor.labelColor]];
+    }
+    if (a.versionDesc.length && ![a.versionDesc isEqualToString:desc]) {
+        [stack addArrangedSubview:[self label:T(@"Nouveautés") font:[UIFont systemFontOfSize:17 weight:UIFontWeightBold] color:UIColor.labelColor]];
+        [stack addArrangedSubview:[self label:a.versionDesc font:[UIFont systemFontOfSize:14 weight:UIFontWeightRegular] color:UIColor.labelColor]];
+    }
+}
+- (void)installTapped {
+    SigApp *a = self.app;
+    if (self.onInstall) self.onInstall(a);
+}
+- (void)copyTapped {
+    UIPasteboard.generalPasteboard.string = self.app.downloadURL ?: @"";
+    sig_alert(self, T(@"Lien copié"), self.app.downloadURL ?: @"");
 }
 @end
 
@@ -3224,7 +3477,7 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
         NSString *sub = [NSString stringWithFormat:@"%@%@%@", first.sourceName ?: @"", first.version.length ? @" · " : @"", first.version ?: @""];
         UIAlertController *al = [UIAlertController alertControllerWithTitle:title message:sub preferredStyle:UIAlertControllerStyleActionSheet];
         for (SigApp *v in row.apps) {
-            [al addAction:[UIAlertAction actionWithTitle:v.name style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self showAppActions:v sourceView:tv rect:rect]; }]];
+            [al addAction:[UIAlertAction actionWithTitle:v.name style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self openDetail:v]; }]];
         }
         [al addAction:[UIAlertAction actionWithTitle:T(@"Fermer") style:UIAlertActionStyleCancel handler:nil]];
         al.popoverPresentationController.sourceView = tv;
@@ -3232,7 +3485,19 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
         [self presentViewController:al animated:YES completion:nil];
         return;
     }
-    [self showAppActions:row.first sourceView:tv rect:rect];
+    [self openDetail:row.first];
+}
+
+- (void)openDetail:(SigApp *)a {
+    SigAppDetailViewController *d = [[SigAppDetailViewController alloc] init];
+    d.app = a;
+    __weak SourcesViewController *ws = self;
+    d.onInstall = ^(SigApp *app) {
+        SourcesViewController *s = ws; if (!s) return;
+        [s.navigationController popToViewController:s animated:YES];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [s downloadApp:app]; });
+    };
+    [self.navigationController pushViewController:d animated:YES];
 }
 
 @end
@@ -4274,8 +4539,7 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
                 }
                 wait.title = [NSString stringWithFormat:T(@"Signature (%lu/%lu)"), (unsigned long)pos, (unsigned long)total];
                 wait.message = app.name;
-                NSArray *certs = sig_certs_load();
-                NSDictionary *cert = certs.firstObject;
+                NSDictionary *cert = sig_pick_cert();
                 long dylibs = 0;
                 for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:sig_docs(@"Tweaks") error:nil])
                     if ([f.pathExtension.lowercaseString isEqualToString:@"dylib"]) dylibs++;
@@ -4347,6 +4611,118 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
             }];
         });
     });
+}
+@end
+
+#pragma mark - Storage
+
+@interface StorageViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (strong, nonatomic) UITableView *table;
+@property (strong, nonatomic) NSArray<NSDictionary *> *items;
+@property (assign, nonatomic) unsigned long long total;
+@end
+
+@implementation StorageViewController
+- (unsigned long long)dirSize:(NSString *)path {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:path isDirectory:&isDir]) return 0;
+    if (!isDir) return [[fm attributesOfItemAtPath:path error:nil][NSFileSize] unsignedLongLongValue];
+    unsigned long long total = 0;
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:path];
+    for (NSString *__unused rel in en) {
+        NSDictionary *a = [en fileAttributes];
+        if ([a[NSFileType] isEqualToString:NSFileTypeRegular]) total += [a[NSFileSize] unsignedLongLongValue];
+    }
+    return total;
+}
+- (NSString *)fmt:(unsigned long long)b {
+    if (b >= 1024ULL * 1024ULL * 1024ULL) return [NSString stringWithFormat:@"%.2f Go", b / (1024.0 * 1024.0 * 1024.0)];
+    if (b >= 1024ULL * 1024ULL) return [NSString stringWithFormat:@"%.1f Mo", b / (1024.0 * 1024.0)];
+    if (b >= 1024ULL) return [NSString stringWithFormat:@"%.0f Ko", b / 1024.0];
+    return [NSString stringWithFormat:@"%llu o", b];
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = T(@"Stockage");
+    sig_apply_bg(self);
+    self.table = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
+    self.table.backgroundColor = UIColor.clearColor;
+    self.table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.table.rowHeight = 68;
+    self.table.dataSource = self; self.table.delegate = self;
+    self.table.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:self.table];
+    [self reloadSizes];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadSizes];
+}
+- (void)reloadSizes {
+    NSArray *defs = @[
+        @{@"title": T(@"Importés (IPA)"), @"path": sig_docs(@"Importes"), @"icon": @"tray.and.arrow.down.fill", @"clear": @YES, @"confirm": T(@"Supprimer tous les IPA importés ?")},
+        @{@"title": T(@"Signés"), @"path": sig_docs(@"Signes"), @"icon": @"signature", @"clear": @YES, @"confirm": T(@"Supprimer tous les IPA signés ?")},
+        @{@"title": T(@"Tweaks"), @"path": sig_docs(@"Tweaks"), @"icon": @"wrench.and.screwdriver.fill", @"clear": @NO},
+        @{@"title": T(@"Certificats"), @"path": sig_docs(@"Certs"), @"icon": @"key.fill", @"clear": @NO},
+        @{@"title": T(@"Sources (config)"), @"path": sig_docs(@"Sources"), @"icon": @"list.bullet.rectangle", @"clear": @NO},
+        @{@"title": T(@"Cache sources"), @"path": sig_persistent_cache_dir(@"sigilo-sources"), @"icon": @"arrow.triangle.2.circlepath", @"clear": @YES, @"confirm": T(@"Vider le cache des sources ?")},
+        @{@"title": T(@"Cache icônes"), @"path": sig_persistent_cache_dir(@"sigilo-icons"), @"icon": @"photo.on.rectangle", @"clear": @YES, @"confirm": T(@"Vider le cache des icônes ?")},
+    ];
+    NSMutableArray *items = [NSMutableArray array];
+    unsigned long long total = 0;
+    for (NSDictionary *d in defs) {
+        unsigned long long sz = [self dirSize:d[@"path"]];
+        total += sz;
+        NSMutableDictionary *m = [d mutableCopy];
+        m[@"size"] = @(sz);
+        [items addObject:m];
+    }
+    self.items = items;
+    self.total = total;
+    [self.table reloadData];
+}
+- (NSInteger)tableView:(UITableView *)tv numberOfSectionsInTableView:(UITableView *)s { return 1; }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
+    return [NSString stringWithFormat:T(@"Total : %@"), [self fmt:self.total]];
+}
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+    return T(@"Touche un élément supprimable pour le vider. Certificats, Tweaks et configuration des sources ne sont jamais supprimés ici.");
+}
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.items.count; }
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    static NSString *cid = @"scell";
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:cid];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+    sig_style_cell(c);
+    NSDictionary *it = self.items[(NSUInteger)ip.row];
+    BOOL clearable = [it[@"clear"] boolValue];
+    c.imageView.image = [SigIconLoader tile:nil size:44 symbol:it[@"icon"]];
+    c.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    c.textLabel.text = it[@"title"];
+    c.textLabel.textColor = UIColor.labelColor;
+    c.detailTextLabel.text = clearable ? [NSString stringWithFormat:@"%@ • %@", [self fmt:[it[@"size"] unsignedLongLongValue]], T(@"toucher pour vider")] : [self fmt:[it[@"size"] unsignedLongLongValue]];
+    c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    c.accessoryType = clearable ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
+    c.selectionStyle = clearable ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
+    return c;
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    NSDictionary *it = self.items[(NSUInteger)ip.row];
+    if (![it[@"clear"] boolValue]) return;
+    __weak StorageViewController *ws = self;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:it[@"title"] message:it[@"confirm"] preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Vider") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *path = it[@"path"];
+        for (NSString *f in [fm contentsOfDirectoryAtPath:path error:nil]) {
+            [fm removeItemAtPath:[path stringByAppendingPathComponent:f] error:nil];
+        }
+        [ws reloadSizes];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 @end
 
@@ -4670,6 +5046,7 @@ static NSTimeInterval g_sig_update_last_check = 0;
             sig_certs_save(certs);
             self.certs = certs;
             [self.table reloadData];
+            sig_schedule_cert_notifications();
             NSFileManager *fm = NSFileManager.defaultManager;
             [fm removeItemAtPath:[sig_docs(@"Certs") stringByAppendingPathComponent:@"pending.p12"] error:nil];
             [fm removeItemAtPath:[sig_docs(@"Certs") stringByAppendingPathComponent:@"pending.mobileprovision"] error:nil];
@@ -4707,6 +5084,9 @@ static NSTimeInterval g_sig_update_last_check = 0;
         } else {
             NSDictionary *cert = self.certs[(NSUInteger)ip.row];
             c.textLabel.text = cert[@"name"];
+            BOOL valid = sig_cert_is_valid(cert);
+            c.detailTextLabel.text = sig_cert_expiry_text(cert);
+            c.detailTextLabel.textColor = valid ? UIColor.secondaryLabelColor : UIColor.systemRedColor;
             c.textLabel.textColor = UIColor.labelColor;
             c.detailTextLabel.text = T(@"p12 + mobileprovision (mot de passe en Keychain)");
             c.accessoryType = UITableViewCellAccessoryNone;
@@ -4748,7 +5128,10 @@ static NSTimeInterval g_sig_update_last_check = 0;
             c.textLabel.text = [NSString stringWithFormat:@"Sigilo %@", v]; c.detailTextLabel.text = T(@"Toucher : diagnostic installées");
             c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
-        else if (ip.row == 1) { c.textLabel.text = T(@"Stockage"); c.detailTextLabel.text = T(@"Documents/Importes, Signes, Tweaks, Certs"); }
+        else if (ip.row == 1) {
+            c.textLabel.text = T(@"Stockage"); c.detailTextLabel.text = T(@"Taille des fichiers et caches");
+            c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
         else {
             NSString *l = sig_lang();
             c.textLabel.text = T(@"Langue");
@@ -4784,6 +5167,10 @@ static NSTimeInterval g_sig_update_last_check = 0;
         [self presentViewController:a animated:YES completion:nil];
         return;
     }
+    if (ip.section == 3 && ip.row == 1) {
+        [self.navigationController pushViewController:[[StorageViewController alloc] init] animated:YES];
+        return;
+    }
     if (ip.section == 3 && ip.row == 2) {
         UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Langue") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
         NSArray *codes = @[@"en", @"fr", @"es"];
@@ -4802,6 +5189,7 @@ static NSTimeInterval g_sig_update_last_check = 0;
         [[NSFileManager defaultManager] removeItemAtPath:sig_cert_path(cert, @"p12") error:nil];
         [[NSFileManager defaultManager] removeItemAtPath:sig_cert_path(cert, @"prov") error:nil];
         sig_kc_del(cert[@"id"]);
+        sig_schedule_cert_notifications();
         NSMutableArray *certs = sig_certs_load();
         [certs removeObject:cert];
         sig_certs_save(certs);
@@ -4947,9 +5335,203 @@ static NSTimeInterval g_sig_update_last_check = 0;
 }
 @end
 
+static NSArray<NSString *> *sig_bg_source_urls(void) {
+    NSMutableArray<NSString *> *urls = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    void (^add)(id) = ^(id obj) {
+        if (![obj isKindOfClass:NSArray.class]) return;
+        for (id it in obj) {
+            if (![it isKindOfClass:NSDictionary.class]) continue;
+            NSString *u = it[@"url"];
+            if ([u isKindOfClass:NSString.class] && u.length && ![seen containsObject:u]) { [seen addObject:u]; [urls addObject:u]; }
+        }
+    };
+    NSData *sd = [NSData dataWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"sources" ofType:@"json"]];
+    if (sd) add([NSJSONSerialization JSONObjectWithData:sd options:0 error:nil]);
+    NSData *cd = [NSData dataWithContentsOfFile:[sig_docs(@"Sources") stringByAppendingPathComponent:@"sources.json"]];
+    if (cd) add([NSJSONSerialization JSONObjectWithData:cd options:0 error:nil]);
+    return urls;
+}
+
+static void sig_bg_refresh_task(BGAppRefreshTask *task) {
+    __block BOOL finished = NO;
+    void (^done)(BOOL) = ^(BOOL ok) {
+        if (finished) return;
+        finished = YES;
+        [task setTaskCompletedWithSuccess:ok];
+    };
+    task.expirationHandler = ^{ done(NO); };
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSArray<NSString *> *urls = sig_bg_source_urls();
+        NSString *dir = sig_persistent_cache_dir(@"sigilo-sources");
+        NSMutableArray<NSData *> *bodies = [NSMutableArray array];
+        for (NSString *u in urls) {
+            if (finished) return;
+            NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:u] cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            __block NSData *got = nil;
+            [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+                NSInteger code = [(NSHTTPURLResponse *)resp statusCode];
+                if (!err && code == 200 && data.length) got = data;
+                dispatch_semaphore_signal(sem);
+            }] resume];
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC));
+            if (!got.length) continue;
+            NSString *cf = cache_file(dir, u);
+            NSData *old = [NSData dataWithContentsOfFile:cf];
+            if (!old || ![old isEqualToData:got]) [got writeToFile:cf atomically:YES];
+            [bodies addObject:got];
+        }
+        __block NSMutableArray<SigApp *> *catalog = [NSMutableArray array];
+        if (bodies.count) {
+            dispatch_sync(sig_parse_queue(), ^{
+                for (NSUInteger i = 0; i < bodies.count; i++) {
+                    NSUInteger idx = i < urls.count ? i : urls.count - 1;
+                    NSString *name = [urls[idx] lastPathComponent];
+                    NSArray<SigApp *> *parsed = sig_parse_apps(bodies[i], name.length ? name : @"source");
+                    [catalog addObjectsFromArray:parsed];
+                }
+            });
+        }
+        // Count updates for installed apps (bundle id match, alias included).
+        NSString *diag = nil;
+        NSArray<NSDictionary *> *installed = sig_installed_apps(&diag);
+        NSMutableDictionary<NSString *, NSDictionary *> *instByBid = [NSMutableDictionary dictionary];
+        for (NSDictionary *d in installed) {
+            NSString *b = [d[@"bundleId"] lowercaseString];
+            if (b.length) instByBid[b] = d;
+        }
+        NSMutableDictionary<NSString *, SigApp *> *best = [NSMutableDictionary dictionary];
+        for (SigApp *a in catalog) {
+            NSString *b = a.bundleIdLower ?: @"";
+            if (!b.length) continue;
+            NSString *al = sig_bundle_alias(b);
+            BOOL wanted = instByBid[b] != nil || (al.length && instByBid[al.lowercaseString] != nil);
+            if (!wanted) continue;
+            NSString *key = instByBid[b] ? b : al.lowercaseString;
+            SigApp *cur = best[key];
+            if (!cur || sig_ver_cmp(sig_cand_ver(a), sig_cand_ver(cur)) == NSOrderedDescending) best[key] = a;
+        }
+        NSUInteger updates = 0;
+        for (NSString *key in best) {
+            NSDictionary *inst = instByBid[key];
+            NSString *iv = [inst[@"version"] isKindOfClass:NSString.class] ? inst[@"version"] : @"";
+            NSString *cv = sig_cand_ver(best[key]);
+            if (iv.length && cv.length && sig_ver_cmp(cv, iv) == NSOrderedDescending) updates++;
+        }
+        sig_log_crash([NSString stringWithFormat:@"BG refresh sources=%lu bodies=%lu catalog=%lu updates=%lu", (unsigned long)urls.count, (unsigned long)bodies.count, (unsigned long)catalog.count, (unsigned long)updates]);
+        UIBackgroundTaskIdentifier bid = [UIApplication.sharedApplication beginBackgroundTaskWithExpirationHandler:nil];
+        [[UNUserNotificationCenter currentNotificationCenter] setBadgeCount:(NSInteger)updates withCompletionHandler:nil];
+        if (updates > 0 && !UIApplication.sharedApplication.applicationState) {
+            UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+            content.title = T(@"Sigilo");
+            content.body = [NSString stringWithFormat:T(@"%lu mise(s) à jour disponible(s) dans tes applis suivies."), (unsigned long)updates];
+            content.sound = UNNotificationSound.defaultSound;
+            UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:@"sigilo.bg.updates" content:content trigger:nil];
+            [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:req withCompletionHandler:nil];
+        }
+        if (bid != UIBackgroundTaskInvalid) [UIApplication.sharedApplication endBackgroundTask:bid];
+        done(YES);
+    });
+}
+
+static void sig_schedule_bg_refresh(void) {
+    BGAppRefreshTaskRequest *req = [[BGAppRefreshTaskRequest alloc] initWithIdentifier:@"io.sigilo.app.refresh"];
+    req.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:6 * 3600.0];
+    NSError *err = nil;
+    [[BGTaskScheduler sharedScheduler] submitTaskRequest:req error:&err];
+    if (err) sig_log_crash([NSString stringWithFormat:@"BG schedule err %@", err.localizedDescription ?: @"?"]);
+}
+
+static UIViewController *sig_top_presenter(void) {
+    UIWindow *w = nil;
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if (![sc isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *win in ((UIWindowScene *)sc).windows) if (win.isKeyWindow) { w = win; break; }
+        if (w) break;
+    }
+    if (!w) for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if ([sc isKindOfClass:UIWindowScene.class] && ((UIWindowScene *)sc).windows.count) { w = ((UIWindowScene *)sc).windows.firstObject; break; }
+    }
+    UIViewController *vc = w.rootViewController;
+    while (vc.presentedViewController) vc = vc.presentedViewController;
+    return vc;
+}
+
+static void sig_handle_deeplink(NSURL *url) {
+    if (!url) return;
+    if (![url.scheme.lowercaseString isEqualToString:@"sigilo"]) return;
+    NSString *host = url.host.lowercaseString ?: @"";
+    NSURLComponents *c = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    NSString *target = nil;
+    for (NSURLQueryItem *it in c.queryItems) {
+        if ([it.name isEqualToString:@"url"] || [it.name isEqualToString:@"src"] || [it.name isEqualToString:@"link"]) { target = it.value; break; }
+    }
+    if (!target.length && url.path.length > 1) target = [url.path substringFromIndex:1];
+    if (![target hasPrefix:@"http://"] && ![target hasPrefix:@"https://"]) {
+        sig_log_crash([NSString stringWithFormat:@"DEEPLINK invalid %@", url.absoluteString ?: @"?"]);
+        return;
+    }
+    sig_log_crash([NSString stringWithFormat:@"DEEPLINK %@ -> %@", host, target]);
+    if ([host isEqualToString:@"source"] || [host isEqualToString:@"add"]) {
+        NSString *path = [sig_docs(@"Sources") stringByAppendingPathComponent:@"sources.json"];
+        NSData *cd = [NSData dataWithContentsOfFile:path];
+        NSArray *prev = cd ? [NSJSONSerialization JSONObjectWithData:cd options:0 error:nil] : @[];
+        NSMutableArray *custom = [prev isKindOfClass:NSArray.class] ? [prev mutableCopy] : [NSMutableArray array];
+        BOOL exists = NO;
+        for (NSDictionary *d in custom) if ([d isKindOfClass:NSDictionary.class] && [d[@"url"] isEqualToString:target]) { exists = YES; break; }
+        if (!exists) {
+            NSString *u = [NSURL URLWithString:target].host.lowercaseString ?: @"source";
+            NSString *name = u;
+            NSMutableSet *used = [NSMutableSet set];
+            for (NSDictionary *d in custom) if ([d isKindOfClass:NSDictionary.class] && d[@"name"]) [used addObject:d[@"name"]];
+            NSInteger n = 2;
+            while ([used containsObject:name]) name = [NSString stringWithFormat:@"%@-%ld", u, (long)n++];
+            [custom addObject:@{@"name": name, @"url": target}];
+            NSData *nd = [NSJSONSerialization dataWithJSONObject:custom options:NSJSONWritingPrettyPrinted error:nil];
+            [nd writeToFile:path atomically:YES];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIWindow *kw = nil;
+            for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+                if ([sc isKindOfClass:UIWindowScene.class]) {
+                    for (UIWindow *win in ((UIWindowScene *)sc).windows) if (win.isKeyWindow) { kw = win; break; }
+                }
+            }
+            if ([kw.rootViewController isKindOfClass:UITabBarController.class])
+                ((UITabBarController *)kw.rootViewController).selectedIndex = 0;
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"sigilo_sources_changed" object:nil];
+        });
+        return;
+    }
+    if ([host isEqualToString:@"install"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *vc = sig_top_presenter();
+            if (!vc) return;
+            UIAlertController *wait = [UIAlertController alertControllerWithTitle:T(@"Téléchargement") message:target.lastPathComponent preferredStyle:UIAlertControllerStyleAlert];
+            [vc presentViewController:wait animated:YES completion:nil];
+            NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:target] cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:120];
+            [req setValue:@"Sigilo-iOS" forHTTPHeaderField:@"User-Agent"];
+            [[NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
+                NSInteger code = [(NSHTTPURLResponse *)resp statusCode];
+                NSString *dest = [sig_docs(@"Importes") stringByAppendingPathComponent:sig_safe(target.lastPathComponent.length ? target.lastPathComponent : @"deeplink.ipa")];
+                NSError *saveErr = nil;
+                BOOL ok = (!err && code == 200 && loc && sig_save_download(loc, dest, &saveErr));
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [wait dismissViewControllerAnimated:YES completion:^{
+                        if (!ok) { sig_alert(vc, T(@"Téléchargement échoué"), err.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)code]); return; }
+                        [SigInstaller signAndInstall:dest from:vc];
+                    }];
+                });
+            }] resume];
+        });
+        return;
+    }
+}
+
 #pragma mark - AppDelegate
 
-@interface AppDelegate : UIResponder <UIApplicationDelegate>
+@interface AppDelegate : UIResponder <UIApplicationDelegate, UNUserNotificationCenterDelegate>
 @property (strong, nonatomic) UIWindow *window;
 @end
 
@@ -5043,7 +5625,26 @@ static void sig_uncaught_handler(NSException *ex) {
     self.window.rootViewController = tabs;
     [self.window makeKeyAndVisible];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(langChanged:) name:@"sigilo_lang_changed" object:nil];
+    [UNUserNotificationCenter currentNotificationCenter].delegate = self;
+    sig_schedule_cert_notifications();
+    __weak AppDelegate *ws = self;
+    [[BGTaskScheduler sharedScheduler] registerForTaskWithIdentifier:@"io.sigilo.app.refresh" usingQueue:nil launchHandler:^(__kindof BGTask *task) {
+        (void)ws;
+        if ([task isKindOfClass:BGAppRefreshTask.class]) sig_bg_refresh_task((BGAppRefreshTask *)task);
+    }];
+    sig_schedule_bg_refresh();
+    NSURL *launchURL = opts[UIApplicationLaunchOptionsURLKey];
+    if (launchURL) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ sig_handle_deeplink(launchURL); });
     return YES;
+}
+
+- (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options {
+    sig_handle_deeplink(url);
+    return YES;
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center willPresentNotification:(UNNotification *)notification withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
 }
 
 - (void)langChanged:(NSNotification *)n {

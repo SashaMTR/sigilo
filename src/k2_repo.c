@@ -7,6 +7,7 @@
 typedef struct {
     char *name, *bundle_id, *developer, *subtitle, *desc, *icon_url;
     char *version, *build, *date, *vdesc, *download_url, *category;
+    char *screenshots;
     long long size;
 } K2App;
 
@@ -141,10 +142,64 @@ static const char *read_key(const char *p, const char *e, const char **kp, size_
     return skip_ws(q + 1, e);
 }
 
+/* Joins screenshot URLs of an array (strings or objects with imageURL/url/image) with newlines. */
+static char *parse_screens(const char *v, const char *e) {
+    const char *p = skip_ws(v, e);
+    if (p >= e || *p != '[') return NULL;
+    p++;
+    const char *ptrs[32]; size_t lens[32]; int n = 0; size_t total = 0;
+    while (p < e && n < 32) {
+        p = skip_ws(p, e);
+        if (p >= e || *p == ']') break;
+        if (*p == ',') { p++; continue; }
+        if (*p == '"') {
+            const char *end = NULL;
+            char *s = xown(jstr2(p, e, &end));
+            if (s && *s) { ptrs[n] = s; lens[n] = strlen(s); total += lens[n] + 1; n++; }
+            p = end ? end : skip_value(p, e);
+        } else if (*p == '{') {
+            const char *q = p + 1;
+            char *found = NULL;
+            while (q < e) {
+                q = skip_ws(q, e);
+                if (q >= e) break;
+                if (*q == '}') { q++; break; }
+                if (*q == ',') { q++; continue; }
+                const char *kp; size_t kl;
+                const char *vv = read_key(q, e, &kp, &kl);
+                if (!vv) { q = e; break; }
+                if ((kl == 8 && memcmp(kp, "imageURL", 8) == 0) ||
+                    (kl == 3 && memcmp(kp, "url", 3) == 0) ||
+                    (kl == 5 && memcmp(kp, "image", 5) == 0)) {
+                    if (*vv == '"') {
+                        const char *vend = NULL;
+                        char *s = xown(jstr2(vv, e, &vend));
+                        if (s && *s) found = s;
+                        q = vend ? vend : skip_value(vv, e);
+                        continue;
+                    }
+                }
+                q = skip_value(vv, e);
+            }
+            if (found) { ptrs[n] = found; lens[n] = strlen(found); total += lens[n] + 1; n++; }
+            p = q;
+        } else p = skip_value(p, e);
+    }
+    if (!n) return NULL;
+    char *out = aalloc(total + 1);
+    size_t o = 0;
+    for (int i = 0; i < n; i++) {
+        if (i) out[o++] = '\n';
+        memcpy(out + o, ptrs[i], lens[i]); o += lens[i];
+    }
+    out[o] = 0;
+    return out;
+}
+
 static const char *parse_app(K2App *a, const char *s, const char *e) {
     memset(a, 0, sizeof(*a));
     char *dev_name = NULL, *v_version = NULL, *v_date = NULL, *v_build = NULL;
-    char *v_vdesc = NULL, *v_dl = NULL, *v_size = NULL;
+    char *v_vdesc = NULL, *v_dl = NULL, *v_size = NULL, *a_size = NULL;
     const char *p = skip_ws(s, e);
     if (p < e && *p == '{') p++;
     while (p < e) {
@@ -158,6 +213,7 @@ static const char *parse_app(K2App *a, const char *s, const char *e) {
         switch (kl) {
         case 4:
             if (memcmp(kp, "name", 4) == 0) a->name = xown(jstr2(v, e, &vend));
+            else if (memcmp(kp, "size", 4) == 0) { if (*v == '"') a_size = xown(jstr2(v, e, &vend)); else a_size = "0"; }
             break;
         case 7:
             if (memcmp(kp, "version", 7) == 0) a->version = xown(jstr2(v, e, &vend));
@@ -219,6 +275,10 @@ static const char *parse_app(K2App *a, const char *s, const char *e) {
         case 11:
             if (memcmp(kp, "versionDate", 11) == 0) a->date = xown(jstr2(v, e, &vend));
             else if (memcmp(kp, "downloadURL", 11) == 0) a->download_url = xown(jstr2(v, e, &vend));
+            else if (memcmp(kp, "screenshots", 11) == 0) { a->screenshots = parse_screens(v, e); vend = skip_value(v, e); }
+            break;
+        case 14:
+            if (memcmp(kp, "screenshotURLs", 14) == 0) { a->screenshots = parse_screens(v, e); vend = skip_value(v, e); }
             break;
         case 13:
             if (memcmp(kp, "developerName", 13) == 0) dev_name = xown(jstr2(v, e, &vend));
@@ -243,6 +303,7 @@ static const char *parse_app(K2App *a, const char *s, const char *e) {
     if (v_vdesc) { a->vdesc = v_vdesc; if (!a->desc) a->desc = v_vdesc; }
     if (v_dl) a->download_url = v_dl;
     if (v_size) a->size = atoll(v_size);
+    if (!a->size && a_size) a->size = atoll(a_size);
     if (!a->version) a->version = xdup("0");
     return (p < e && *p == '}') ? p + 1 : p;
 }
@@ -363,6 +424,10 @@ const char *k2_app_get(int i, const char *key) {
     case 11:
         if (!strcmp(key, "versionDate")) return a->date;
         if (!strcmp(key, "downloadURL")) return a->download_url;
+        if (!strcmp(key, "screenshots")) return a->screenshots;
+        break;
+    case 14:
+        if (!strcmp(key, "screenshotURLs")) return a->screenshots;
         break;
     case 12:
         if (!strcmp(key, "buildVersion")) return a->build;

@@ -33,6 +33,16 @@ int main(void) {
     int h = k2_search("alt store", ids, 8);
     CHECK(h >= 1 && strcmp(k2_app_get(ids[0], "name"), "AltStore") == 0, "search AND casse ignoree");
     k2_free(d); free(b);
+    {
+        const char *j = "{\"apps\":[{\"name\":\"A\",\"bundleIdentifier\":\"com.a\",\"screenshots\":[\"https://x/1.png\",{\"imageURL\":\"https://x/2.png\"}],\"localizedDescription\":\"Desc A\",\"size\":\"12345\"},{\"name\":\"B\",\"screenshotURLs\":[\"https://y/3.png\"]}]}";
+        int c2 = k2_repo_parse(j, strlen(j));
+        const char *s0 = k2_app_get(0, "screenshots");
+        const char *s1 = k2_app_get(1, "screenshots");
+        CHECK(c2 == 2 && s0 && strcmp(s0, "https://x/1.png\nhttps://x/2.png") == 0 &&
+              s1 && strcmp(s1, "https://y/3.png") == 0 &&
+              strcmp(k2_app_get(0, "localizedDescription"), "Desc A") == 0 &&
+              strcmp(k2_app_get(0, "size"), "12345") == 0, "screenshots/desc/size fields");
+    }
     printf(fails ? "%d FAILURE(S)\n" : "ALL OK\n", fails);
     return fails != 0;
 }

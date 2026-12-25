@@ -35,7 +35,7 @@ $CXX -target $TARGET -isysroot "$SDK" -fuse-ld=lld -Wl,-platform_version,ios,26.
     "$OBJ"/*.o "$OUT/zsign/libzsign.a" \
     -F "$OSSL/.." -framework OpenSSL \
     -rpath @executable_path/Frameworks \
-    -framework UIKit -framework QuartzCore -framework CoreGraphics -framework Foundation -framework MobileCoreServices -framework UniformTypeIdentifiers -framework Security -framework AVFoundation -lz \
+    -framework UIKit -framework QuartzCore -framework CoreGraphics -framework Foundation -framework MobileCoreServices -framework UniformTypeIdentifiers -framework Security -framework AVFoundation -framework UserNotifications -framework BackgroundTasks -lz \
     -o "$APP/sigilo"
 cp "$ROOT/ios/Info.plist" "$ROOT/ios/sources.json" "$APP/"
 # Assets.car (light + dark icon) compiled by actool when available
