@@ -1,0 +1,55 @@
+diff --git a/src/catalog.rs b/src/catalog.rs
+index fe333e7..5df78cb 100644
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -861,6 +861,7 @@ impl AssetCatalog {
+                 element: car::ELEMENT_UNIVERSAL,
+                 part: car::PART_ICON,
+                 scale: scale as u16,
++                appearance: appearance_from_json(img_info),
+                 width,
+                 height,
+                 pixel_data,
+@@ -1457,12 +1458,16 @@ fn parse_scale(img_info: &Value) -> u32 {
+ }
+ 
+ fn appearance_from_json(v: &Value) -> u16 {
++    // Apple app-icon appearances: dark = UIAppearanceDark (1), tinted =
++    // ISAppearanceTintable (10, also used by iOS 26 Clear).
+     if let Some(arr) = v.get("appearances").and_then(|x| x.as_array()) {
+         for app in arr {
+-            if app.get("appearance").and_then(|s| s.as_str()) == Some("luminosity")
+-                && app.get("value").and_then(|s| s.as_str()) == Some("dark")
+-            {
+-                return 1;
++            if app.get("appearance").and_then(|s| s.as_str()) == Some("luminosity") {
++                match app.get("value").and_then(|s| s.as_str()) {
++                    Some("dark") => return 1,
++                    Some("tinted") => return 10,
++                    _ => {}
++                }
+             }
+         }
+     }
+diff --git a/src/compiler.rs b/src/compiler.rs
+index 9ecec81..fd7831a 100644
+--- a/src/compiler.rs
++++ b/src/compiler.rs
+@@ -311,11 +311,16 @@ pub fn compile_catalog(
+         let mut v_any = Vec::new();
+         v_any.write_u16::<LittleEndian>(0).unwrap();
+         ap_entries.push((b"UIAppearanceAny".to_vec(), v_any));
+-        if has_appearances {
++        if renditions.iter().any(|r| r.appearance == 1) {
+             let mut v_dark = Vec::new();
+             v_dark.write_u16::<LittleEndian>(1).unwrap();
+             ap_entries.push((b"UIAppearanceDark".to_vec(), v_dark));
+         }
++        if renditions.iter().any(|r| r.appearance == 10) {
++            let mut v_tinted = Vec::new();
++            v_tinted.write_u16::<LittleEndian>(10).unwrap();
++            ap_entries.push((b"ISAppearanceTintable".to_vec(), v_tinted));
++        }
+         bom.add_tree("APPEARANCEKEYS", &ap_entries, 4096);
+     } else if has_appearances {
+         let mut ap_entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();

@@ -45,6 +45,9 @@ if [ -x "$ACTOOL" ]; then
     "$ACTOOL" --compile "$OUT/assets" --platform iphoneos --minimum-deployment-target 26.0 \
         --app-icon AppIcon --output-partial-info-plist "$OUT/assets/partial.plist" \
         "$ROOT/ios/Assets.xcassets" >/dev/null || { echo "actool failed"; exit 1; }
+    # Guard: actool must emit the tinted appearance (used by iOS 26 Clear).
+    grep -q ISAppearanceTintable "$OUT/assets/Assets.car" || {
+        echo "Assets.car missing ISAppearanceTintable (wrong actool?)"; exit 1; }
     cp "$OUT/assets/Assets.car" "$APP/Assets.car"
 else
     echo "actool missing: light icon only (flat PNG)"
