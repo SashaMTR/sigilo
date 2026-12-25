@@ -130,6 +130,8 @@ static NSString *T(NSString *s) {
             @"Installé ✓": @"Installed ✓",
             @"Fichiers": @"Files",
             @"Sélectionner": @"Select",
+            @"Tout sélectionner": @"Select all",
+            @"Tout désélectionner": @"Deselect all",
             @"Supprimer (%lu)": @"Delete (%lu)",
             @"Supprimer %lu fichier(s) ?": @"Delete %lu file(s)?",
             @"Suppression définitive.": @"Permanent deletion.",
@@ -371,6 +373,8 @@ static NSString *T(NSString *s) {
             @"Installé ✓": @"Instalado ✓",
             @"Fichiers": @"Archivos",
             @"Sélectionner": @"Seleccionar",
+            @"Tout sélectionner": @"Seleccionar todo",
+            @"Tout désélectionner": @"Deseleccionar todo",
             @"Supprimer (%lu)": @"Eliminar (%lu)",
             @"Supprimer %lu fichier(s) ?": @"¿Eliminar %lu archivo(s)?",
             @"Suppression définitive.": @"Eliminación permanente.",
@@ -2108,6 +2112,35 @@ static void sig_tracked_set(NSString *bid, NSString *name, NSString *version, NS
     all[k] = e;
     sig_tracked_save(all);
 }
+// Returns 1 if the bundle seems installed, 0 if LSApplicationWorkspace positively says it is absent,
+// -1 if querying is unavailable/blocked (iOS 26 blocks full enumeration; per-bundle lookup may still work).
+// Calibrated on our own bundle id: only trust "absent" when querying io.sigilo.app succeeds.
+static int sig_bid_installed_state(NSString *bid) {
+    if (!bid.length) return -1;
+    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+    id ws = sig_px_call((id)wsClass, @"defaultWorkspace");
+    if (!ws) return -1;
+    static NSString *usableSel = nil;
+    static BOOL calibrated = NO;
+    if (!calibrated) {
+        calibrated = YES;
+        for (NSString *name in @[@"applicationProxyForIdentifier:", @"applicationProxyForBundleID:"]) {
+            SEL sel = NSSelectorFromString(name);
+            if (!sel || ![ws respondsToSelector:sel]) continue;
+            id (*fn)(id, SEL, NSString *) = (id (*)(id, SEL, NSString *))(void *)[ws methodForSelector:sel];
+            id selfProxy = nil;
+            @try { selfProxy = fn(ws, sel, @"io.sigilo.app"); } @catch (NSException *e) { selfProxy = nil; }
+            if (selfProxy) { usableSel = name; break; }
+        }
+    }
+    if (!usableSel) return -1;
+    SEL sel = NSSelectorFromString(usableSel);
+    id (*fn)(id, SEL, NSString *) = (id (*)(id, SEL, NSString *))(void *)[ws methodForSelector:sel];
+    id proxy = nil;
+    @try { proxy = fn(ws, sel, bid); } @catch (NSException *e) { proxy = nil; }
+    return proxy ? 1 : 0;
+}
+
 static void sig_tracked_remove(NSString *bid) {
     if (!bid.length) return;
     NSMutableDictionary *all = sig_tracked_all();
@@ -3650,6 +3683,7 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
 @property (strong, nonatomic) UIBarButtonItem *editItem;
 @property (strong, nonatomic) UIBarButtonItem *importItem;
 @property (strong, nonatomic) UIBarButtonItem *deleteItem;
+@property (strong, nonatomic) UIBarButtonItem *selectAllItem;
 @end
 
 @implementation FilesViewController
@@ -3718,18 +3752,56 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
         self.deleteItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemTrash target:self action:@selector(deleteSelected)];
         self.deleteItem.tintColor = UIColor.systemRedColor;
         self.deleteItem.enabled = NO;
-        self.navigationItem.rightBarButtonItems = @[self.importItem, self.deleteItem];
+        self.selectAllItem = [[UIBarButtonItem alloc] initWithTitle:T(@"Tout sélectionner") style:UIBarButtonItemStylePlain target:self action:@selector(toggleSelectAll)];
+        self.navigationItem.rightBarButtonItems = @[self.deleteItem, self.selectAllItem];
     } else {
         self.navigationItem.rightBarButtonItems = @[self.importItem];
         self.deleteItem = nil;
+        self.selectAllItem = nil;
     }
     [self.table reloadData];
+    [self updateDeleteItem];
+}
+
+- (NSArray<NSString *> *)allVisiblePaths {
+    NSMutableArray<NSString *> *all = [NSMutableArray array];
+    for (NSInteger s = 0; s < 3; s++) {
+        NSString *sub = s == 0 ? @"Importes" : s == 1 ? @"Signes" : @"Tweaks";
+        for (NSString *n in [self listForSection:s])
+            [all addObject:[sig_docs(sub) stringByAppendingPathComponent:n]];
+    }
+    return all;
+}
+
+- (void)toggleSelectAll {
+    if (!self.table.isEditing) return;
+    NSArray<NSString *> *all = [self allVisiblePaths];
+    BOOL allSelected = all.count > 0;
+    for (NSString *p in all) if (![self.selectedPaths containsObject:p]) { allSelected = NO; break; }
+    [self.table beginUpdates];
+    for (NSInteger s = 0; s < 3; s++) {
+        NSArray<NSString *> *list = [self listForSection:s];
+        for (NSUInteger row = 0; row < list.count; row++) {
+            NSIndexPath *ip = [NSIndexPath indexPathForRow:(NSInteger)row inSection:s];
+            if (allSelected) [self.table deselectRowAtIndexPath:ip animated:NO];
+            else [self.table selectRowAtIndexPath:ip animated:NO scrollPosition:UITableViewScrollPositionNone];
+        }
+    }
+    [self.table endUpdates];
+    if (allSelected) [self.selectedPaths removeAllObjects];
+    else [self.selectedPaths setArray:all];
+    [self updateDeleteItem];
 }
 
 - (void)updateDeleteItem {
     NSUInteger n = self.selectedPaths.count;
     self.deleteItem.enabled = n > 0;
     self.deleteItem.title = n ? [NSString stringWithFormat:T(@"Supprimer (%lu)"), (unsigned long)n] : nil;
+    NSArray<NSString *> *all = [self allVisiblePaths];
+    BOOL allSelected = all.count > 0;
+    for (NSString *p in all) if (![self.selectedPaths containsObject:p]) { allSelected = NO; break; }
+    self.selectAllItem.enabled = all.count > 0;
+    self.selectAllItem.title = allSelected ? T(@"Tout désélectionner") : T(@"Tout sélectionner");
 }
 
 - (void)deleteSelected {
@@ -4216,6 +4288,12 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
         NSString *bid = tr[@"bundleId"];
         if (!bid.length) continue;
         NSNumber *pi = pos[bid.lowercaseString];
+        if (!pi && sig_bid_installed_state(bid) == 0) {
+            // App uninstalled from the iPhone: drop it from tracking so it leaves the Updates list.
+            sig_log_crash([NSString stringWithFormat:@"TRACKED supprime (app absente) %@", bid]);
+            sig_tracked_remove(bid);
+            continue;
+        }
         if (pi) {
             // Info from installing through Sigilo (exact mod name/version) takes precedence over detection,
             // unless the app on the iPhone is actually newer (updated outside Sigilo, stale tracked version).
