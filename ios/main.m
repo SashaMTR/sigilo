@@ -266,6 +266,17 @@ static NSString *T(NSString *s) {
             @"Impossible de vérifier les mises à jour : %@": @"Could not check for updates: %@",
             @"Réponse GitHub invalide": @"Invalid GitHub response",
             @"Aucun IPA dans la dernière release GitHub.": @"No IPA asset in the latest GitHub release.",
+            @"Renommer": @"Rename",
+            @"Remplacer les fichiers (.p12 + .mobileprovision)": @"Replace files (.p12 + .mobileprovision)",
+            @"Définir par défaut": @"Set as default",
+            @"Par défaut": @"Default",
+            @"Renommer le certificat": @"Rename certificate",
+            @"Certificat remplacé": @"Certificate replaced",
+            @"Les fichiers du certificat ont été mis à jour.": @"The certificate files were updated.",
+            @"Certificats ajoutés": @"Certificates added",
+            @"%ld certificats importés.": @"%ld certificates imported.",
+            @"Import multiple": @"Multiple import",
+            @"Sélectionne autant de .p12 que de .mobileprovision (un couple par certificat).": @"Select as many .p12 as .mobileprovision files (one pair per certificate).",
         };
         es = @{
             @"Téléchargement échoué": @"Error de descarga",
@@ -495,6 +506,17 @@ static NSString *T(NSString *s) {
             @"Impossible de vérifier les mises à jour : %@": @"No se pudieron comprobar las actualizaciones: %@",
             @"Réponse GitHub invalide": @"Respuesta de GitHub no válida",
             @"Aucun IPA dans la dernière release GitHub.": @"No hay IPA en la última release de GitHub.",
+            @"Renommer": @"Renombrar",
+            @"Remplacer les fichiers (.p12 + .mobileprovision)": @"Reemplazar los archivos (.p12 + .mobileprovision)",
+            @"Définir par défaut": @"Definir por defecto",
+            @"Par défaut": @"Por defecto",
+            @"Renommer le certificat": @"Renombrar certificado",
+            @"Certificat remplacé": @"Certificado reemplazado",
+            @"Les fichiers du certificat ont été mis à jour.": @"Los archivos del certificado se han actualizado.",
+            @"Certificats ajoutés": @"Certificados añadidos",
+            @"%ld certificats importés.": @"%ld certificados importados.",
+            @"Import multiple": @"Importación múltiple",
+            @"Sélectionne autant de .p12 que de .mobileprovision (un couple par certificat).": @"Selecciona tantos .p12 como .mobileprovision (un par por certificado).",
         };
     });
     NSString *l = sig_lang();
@@ -1313,11 +1335,15 @@ static BOOL sig_cert_is_valid(NSDictionary *cert) {
     // No readable profile: still allow if the provision file exists (zsign will decide).
     return prov.length && [NSFileManager.defaultManager fileExistsAtPath:prov];
 }
-// First non-expired certificate, or nil.
+// Preferred (active) non-expired certificate, else first non-expired one, or nil.
 static NSDictionary *sig_pick_cert(void) {
-    for (NSDictionary *c in sig_certs_load())
-        if (sig_cert_is_valid(c)) return c;
-    return nil;
+    NSDictionary *fallback = nil;
+    for (NSDictionary *c in sig_certs_load()) {
+        if (!sig_cert_is_valid(c)) continue;
+        if ([c[@"active"] boolValue]) return c;
+        if (!fallback) fallback = c;
+    }
+    return fallback;
 }
 static NSString *sig_cert_expiry_text(NSDictionary *cert) {
     NSDate *exp = sig_profile_expiry(sig_cert_path(cert, @"prov"));
@@ -4831,6 +4857,10 @@ static NSTimeInterval g_sig_update_last_check = 0;
 @property (strong, nonatomic) NSMutableArray<NSURL *> *picked;
 @property (copy, nonatomic) NSString *pendingP12;
 @property (copy, nonatomic) NSString *pendingProv;
+@property (copy, nonatomic) NSString *pendingName;
+@property (strong, nonatomic) NSMutableArray<NSDictionary *> *pendingPairs;
+@property (nonatomic) NSInteger addedCount;
+@property (copy, nonatomic) NSDictionary *replacingCert;
 @property (nonatomic) BOOL importingConfig;
 @property (strong, nonatomic) SigGitHubRelease *latestRelease;
 @property (nonatomic) BOOL checkingUpdate;
@@ -4943,7 +4973,10 @@ static NSTimeInterval g_sig_update_last_check = 0;
 }
 
 - (void)importCert {
-    self.pendingP12 = nil; self.pendingProv = nil;
+    self.pendingP12 = nil; self.pendingProv = nil; self.pendingName = nil;
+    self.pendingPairs = [NSMutableArray array];
+    self.replacingCert = nil;
+    self.addedCount = 0;
     [self openCertPicker];
 }
 
@@ -4957,12 +4990,27 @@ static NSTimeInterval g_sig_update_last_check = 0;
 
 // Copy a chosen file into Certs/ to survive closing the picker.
 - (NSString *)persistPicked:(NSURL *)u ext:(NSString *)ext {
-    NSString *dst = [sig_docs(@"Certs") stringByAppendingPathComponent:[NSString stringWithFormat:@"pending.%@", ext]];
+    NSString *dst = [sig_docs(@"Certs") stringByAppendingPathComponent:[NSString stringWithFormat:@"pending-%@.%@", NSUUID.UUID.UUIDString, ext]];
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm removeItemAtPath:dst error:nil];
     NSError *e = nil;
     if (![fm copyItemAtPath:u.path toPath:dst error:&e]) { sig_alert(self, T(@"Erreur"), e.localizedDescription ?: T(@"Copie échouée")); return nil; }
     return dst;
+}
+
+- (void)cleanupPendingPair:(NSDictionary *)pair {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (pair[@"p12"]) [fm removeItemAtPath:pair[@"p12"] error:nil];
+    if (pair[@"prov"]) [fm removeItemAtPath:pair[@"prov"] error:nil];
+}
+
+- (void)cancelPendingCerts {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSDictionary *p in self.pendingPairs) [self cleanupPendingPair:p];
+    if (self.pendingP12) [fm removeItemAtPath:self.pendingP12 error:nil];
+    if (self.pendingProv) [fm removeItemAtPath:self.pendingProv error:nil];
+    self.pendingPairs = nil; self.pendingP12 = nil; self.pendingProv = nil; self.pendingName = nil;
+    self.replacingCert = nil; self.addedCount = 0;
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
@@ -4971,15 +5019,45 @@ static NSTimeInterval g_sig_update_last_check = 0;
         if (urls.firstObject) [self restoreConfigFromURL:urls.firstObject];
         return;
     }
-    NSURL *p12 = nil, *prov = nil;
+    NSMutableArray<NSURL *> *p12s = [NSMutableArray array], *provs = [NSMutableArray array];
     for (NSURL *u in urls) {
         NSString *ext = u.pathExtension.lowercaseString;
-        if ([ext isEqualToString:@"p12"] || [ext isEqualToString:@"pfx"]) p12 = u;
-        else if ([ext isEqualToString:@"mobileprovision"] || [ext isEqualToString:@"provisionprofile"]) prov = u;
+        if ([ext isEqualToString:@"p12"] || [ext isEqualToString:@"pfx"]) [p12s addObject:u];
+        else if ([ext isEqualToString:@"mobileprovision"] || [ext isEqualToString:@"provisionprofile"]) [provs addObject:u];
     }
-    if (!p12 && !prov) { sig_alert(self, T(@"Fichier non reconnu"), T(@"Sélectionne un .p12 (ou .pfx) et un .mobileprovision.")); return; }
-    if (p12) { self.pendingP12 = [self persistPicked:p12 ext:@"p12"]; }
-    if (prov) { self.pendingProv = [self persistPicked:prov ext:@"mobileprovision"]; }
+    if (!p12s.count && !provs.count) { sig_alert(self, T(@"Fichier non reconnu"), T(@"Sélectionne un .p12 (ou .pfx) et un .mobileprovision.")); return; }
+    if (!self.pendingPairs) self.pendingPairs = [NSMutableArray array];
+    BOOL multi = p12s.count > 1 || provs.count > 1;
+    if (multi || self.replacingCert) {
+        if (!p12s.count || !provs.count || p12s.count != provs.count) {
+            sig_alert(self, T(@"Import multiple"), T(@"Sélectionne autant de .p12 que de .mobileprovision (un couple par certificat)."));
+            return;
+        }
+        NSMutableArray<NSURL *> *provLeft = [provs mutableCopy];
+        for (NSUInteger i = 0; i < p12s.count; i++) {
+            NSURL *pu = p12s[i];
+            NSString *base = pu.lastPathComponent.stringByDeletingPathExtension;
+            NSURL *match = nil;
+            for (NSURL *qu in provLeft) {
+                if ([qu.lastPathComponent.stringByDeletingPathExtension isEqualToString:base]) { match = qu; break; }
+            }
+            if (!match) match = provLeft.firstObject;
+            if (!match) break;
+            [provLeft removeObject:match];
+            NSString *pp = [self persistPicked:pu ext:@"p12"];
+            NSString *qp = [self persistPicked:match ext:@"mobileprovision"];
+            if (!pp || !qp) return;
+            [self.pendingPairs addObject:@{@"p12": pp, @"prov": qp, @"name": base}];
+            if (self.replacingCert) break;
+        }
+        [self startNextPendingCert];
+        return;
+    }
+    if (p12s.count) {
+        self.pendingP12 = [self persistPicked:p12s.firstObject ext:@"p12"];
+        self.pendingName = p12s.firstObject.lastPathComponent.stringByDeletingPathExtension;
+    }
+    if (provs.count) self.pendingProv = [self persistPicked:provs.firstObject ext:@"mobileprovision"];
     if (!self.pendingP12 || !self.pendingProv) {
         BOOL needProv = (self.pendingProv == nil);
         NSString *title = needProv ? T(@"Choisis le .mobileprovision") : T(@"Choisis le .p12");
@@ -4987,10 +5065,30 @@ static NSTimeInterval g_sig_update_last_check = 0;
         UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
         __weak SettingsViewController *ws = self;
         [a addAction:[UIAlertAction actionWithTitle:T(@"Choisir") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ __weak SettingsViewController *w2 = ws; dispatch_async(dispatch_get_main_queue(), ^{ [w2 openCertPicker]; }); }]];
-        [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){ ws.pendingP12 = nil; ws.pendingProv = nil; [NSFileManager.defaultManager removeItemAtPath:[sig_docs(@"Certs") stringByAppendingPathComponent:@"pending.p12"] error:nil]; [NSFileManager.defaultManager removeItemAtPath:[sig_docs(@"Certs") stringByAppendingPathComponent:@"pending.mobileprovision"] error:nil]; }]];
+        [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){ [ws cancelPendingCerts]; }]];
         [self presentViewController:a animated:YES completion:nil];
         return;
     }
+    [self.pendingPairs addObject:@{@"p12": self.pendingP12, @"prov": self.pendingProv, @"name": self.pendingName ?: @"cert"}];
+    [self startNextPendingCert];
+}
+
+- (void)startNextPendingCert {
+    if (!self.pendingPairs.count) {
+        NSInteger n = self.addedCount;
+        BOOL wasReplace = self.replacingCert != nil;
+        self.addedCount = 0;
+        self.replacingCert = nil;
+        self.pendingP12 = nil; self.pendingProv = nil; self.pendingName = nil;
+        if (wasReplace) sig_alert(self, T(@"Certificat remplacé"), T(@"Les fichiers du certificat ont été mis à jour."));
+        else if (n == 1) sig_alert(self, T(@"Certificat ajouté"), T(@"Tu peux maintenant signer une IPA avec ce certificat."));
+        else if (n > 1) sig_alert(self, T(@"Certificats ajoutés"), [NSString stringWithFormat:T(@"%ld certificats importés."), (long)n]);
+        return;
+    }
+    NSDictionary *pair = self.pendingPairs.firstObject;
+    self.pendingP12 = pair[@"p12"];
+    self.pendingProv = pair[@"prov"];
+    self.pendingName = pair[@"name"];
     [self askCertPassword];
 }
 
@@ -5011,18 +5109,23 @@ static NSTimeInterval g_sig_update_last_check = 0;
         if (!ws.pendingP12 || !ws.pendingProv) return;
         [ws createCertFromP12:[NSURL fileURLWithPath:ws.pendingP12] prov:[NSURL fileURLWithPath:ws.pendingProv] password:pass];
     }]];
-    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){ ws.pendingP12 = nil; ws.pendingProv = nil; }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){ [ws cancelPendingCerts]; }]];
     [self presentViewController:a animated:YES completion:nil];
 }
 
 - (void)createCertFromP12:(NSURL *)p12URL prov:(NSURL *)provURL password:(NSString *)pass {
-    NSString *uid = NSUUID.UUID.UUIDString;
+    NSDictionary *replacing = self.replacingCert;
+    NSString *uid = replacing[@"id"] ?: NSUUID.UUID.UUIDString;
     NSString *dir = sig_docs(@"Certs");
-    NSString *p12path = [dir stringByAppendingPathComponent:[uid stringByAppendingString:@".p12"]];
-    NSString *provPath = [dir stringByAppendingPathComponent:[uid stringByAppendingString:@".mobileprovision"]];
+    NSString *suffix = replacing ? @"-new" : @"";
+    NSString *p12path = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@%@.p12", uid, suffix]];
+    NSString *provPath = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@%@.mobileprovision", uid, suffix]];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm removeItemAtPath:p12path error:nil];
+    [fm removeItemAtPath:provPath error:nil];
     NSError *err = nil;
-    if (![[NSFileManager defaultManager] copyItemAtPath:p12URL.path toPath:p12path error:&err] ||
-        ![[NSFileManager defaultManager] copyItemAtPath:provURL.path toPath:provPath error:&err]) {
+    if (![fm copyItemAtPath:p12URL.path toPath:p12path error:&err] ||
+        ![fm copyItemAtPath:provURL.path toPath:provPath error:&err]) {
         sig_alert(self, T(@"Erreur"), err.localizedDescription ?: T(@"Copie échouée")); return;
     }
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -5030,31 +5133,45 @@ static NSTimeInterval g_sig_update_last_check = 0;
         BOOL ok = sig_p12_check(p12path.UTF8String, pass.UTF8String, errbuf, sizeof(errbuf));
         NSString *detail = [NSString stringWithUTF8String:errbuf];
         dispatch_async(dispatch_get_main_queue(), ^{
+            NSFileManager *fm2 = NSFileManager.defaultManager;
             if (!ok) {
-                [[NSFileManager defaultManager] removeItemAtPath:p12path error:nil];
-                [[NSFileManager defaultManager] removeItemAtPath:provPath error:nil];
+                [fm2 removeItemAtPath:p12path error:nil];
+                [fm2 removeItemAtPath:provPath error:nil];
                 UIAlertController *e = [UIAlertController alertControllerWithTitle:T(@"Mot de passe refusé") message:[NSString stringWithFormat:T(@"Impossible d'ouvrir le .p12 avec ce mot de passe.\n%@"), detail.length ? detail : T(@"Erreur OpenSSL")] preferredStyle:UIAlertControllerStyleAlert];
                 __weak SettingsViewController *ws = self;
                 [e addAction:[UIAlertAction actionWithTitle:T(@"Réessayer") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ dispatch_async(dispatch_get_main_queue(), ^{ [ws askCertPassword]; }); }]];
-                [e addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){ ws.pendingP12 = nil; ws.pendingProv = nil; }]];
+                [e addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){ [ws cancelPendingCerts]; }]];
                 [self presentViewController:e animated:YES completion:nil];
                 return;
             }
             sig_kc_set(uid, pass);
-            NSMutableArray *certs = sig_certs_load();
-            [certs addObject:@{@"id": uid, @"name": [p12URL.lastPathComponent stringByDeletingPathExtension], @"p12": [uid stringByAppendingString:@".p12"], @"prov": [uid stringByAppendingString:@".mobileprovision"]}];
-            sig_certs_save(certs);
-            self.certs = certs;
+            if (replacing) {
+                NSString *finalP12 = [dir stringByAppendingPathComponent:[uid stringByAppendingString:@".p12"]];
+                NSString *finalProv = [dir stringByAppendingPathComponent:[uid stringByAppendingString:@".mobileprovision"]];
+                [fm2 removeItemAtPath:finalP12 error:nil];
+                [fm2 removeItemAtPath:finalProv error:nil];
+                [fm2 moveItemAtPath:p12path toPath:finalP12 error:nil];
+                [fm2 moveItemAtPath:provPath toPath:finalProv error:nil];
+            } else {
+                NSMutableArray *certs = sig_certs_load();
+                BOOL hasActive = NO;
+                for (NSDictionary *c in certs) if ([c[@"active"] boolValue]) { hasActive = YES; break; }
+                NSString *nm = self.pendingName.length ? self.pendingName : [p12URL.lastPathComponent stringByDeletingPathExtension];
+                [certs addObject:@{@"id": uid, @"name": nm, @"p12": [uid stringByAppendingString:@".p12"], @"prov": [uid stringByAppendingString:@".mobileprovision"], @"active": @(!hasActive)}];
+                sig_certs_save(certs);
+            }
+            NSDictionary *donePair = self.pendingPairs.firstObject;
+            if (donePair) { [self cleanupPendingPair:donePair]; [self.pendingPairs removeObjectAtIndex:0]; }
+            self.addedCount++;
+            self.pendingP12 = nil; self.pendingProv = nil; self.pendingName = nil;
+            self.certs = sig_certs_load();
             [self.table reloadData];
             sig_schedule_cert_notifications();
-            NSFileManager *fm = NSFileManager.defaultManager;
-            [fm removeItemAtPath:[sig_docs(@"Certs") stringByAppendingPathComponent:@"pending.p12"] error:nil];
-            [fm removeItemAtPath:[sig_docs(@"Certs") stringByAppendingPathComponent:@"pending.mobileprovision"] error:nil];
-            self.pendingP12 = nil; self.pendingProv = nil;
-            sig_alert(self, T(@"Certificat ajouté"), T(@"Tu peux maintenant signer une IPA avec ce certificat."));
+            [self startNextPendingCert];
         });
     });
 }
+
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
@@ -5083,13 +5200,13 @@ static NSTimeInterval g_sig_update_last_check = 0;
             c.detailTextLabel.text = T(@"Appuie sur + puis choisis le .p12 et le .mobileprovision (un par un ou ensemble)"); c.accessoryType = UITableViewCellAccessoryNone;
         } else {
             NSDictionary *cert = self.certs[(NSUInteger)ip.row];
-            c.textLabel.text = cert[@"name"];
+            c.textLabel.text = cert[@"name"] ?: @"?";
             BOOL valid = sig_cert_is_valid(cert);
-            c.detailTextLabel.text = sig_cert_expiry_text(cert);
-            c.detailTextLabel.textColor = valid ? UIColor.secondaryLabelColor : UIColor.systemRedColor;
             c.textLabel.textColor = UIColor.labelColor;
-            c.detailTextLabel.text = T(@"p12 + mobileprovision (mot de passe en Keychain)");
-            c.accessoryType = UITableViewCellAccessoryNone;
+            NSString *exp = sig_cert_expiry_text(cert);
+            c.detailTextLabel.text = [cert[@"active"] boolValue] ? [NSString stringWithFormat:@"%@ • %@", T(@"Par défaut"), exp] : exp;
+            c.detailTextLabel.textColor = valid ? UIColor.secondaryLabelColor : UIColor.systemRedColor;
+            c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
     } else if (ip.section == 1) {
         c.imageView.image = [SigIconLoader tile:nil size:48 symbol:(ip.row == 0 ? @"square.and.arrow.up" : @"square.and.arrow.down")];
@@ -5183,20 +5300,85 @@ static NSTimeInterval g_sig_update_last_check = 0;
         return;
     }
     if (ip.section != 0 || !self.certs.count) return;
-    NSDictionary *cert = self.certs[(NSUInteger)ip.row];
+    [self showCertMenu:self.certs[(NSUInteger)ip.row]];
+}
+
+- (void)showCertMenu:(NSDictionary *)cert {
+    NSString *title = [NSString stringWithFormat:@"%@\n%@", cert[@"name"] ?: @"?", sig_cert_expiry_text(cert)];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak SettingsViewController *ws = self;
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Renommer") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [ws renameCert:cert]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Remplacer les fichiers (.p12 + .mobileprovision)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [ws beginReplaceCert:cert]; }]];
+    if (![cert[@"active"] boolValue]) {
+        [a addAction:[UIAlertAction actionWithTitle:T(@"Définir par défaut") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [ws setActiveCert:cert]; }]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Supprimer") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){ [ws deleteCert:cert]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = self.view;
+    a.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)renameCert:(NSDictionary *)cert {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Renommer le certificat") message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *t){ t.text = cert[@"name"] ?: @""; t.clearButtonMode = UITextFieldViewModeWhileEditing; }];
+    __weak SettingsViewController *ws = self;
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Valider") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+        NSString *n = [a.textFields[0].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!n.length) n = cert[@"name"] ?: @"?";
+        NSMutableArray *certs = sig_certs_load();
+        for (NSUInteger i = 0; i < certs.count; i++) {
+            if ([certs[i][@"id"] isEqual:cert[@"id"]]) {
+                NSMutableDictionary *m = [certs[i] mutableCopy];
+                m[@"name"] = n; certs[i] = m; break;
+            }
+        }
+        sig_certs_save(certs);
+        ws.certs = certs; [ws.table reloadData];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)setActiveCert:(NSDictionary *)cert {
+    NSMutableArray *certs = sig_certs_load();
+    for (NSUInteger i = 0; i < certs.count; i++) {
+        NSMutableDictionary *m = [certs[i] mutableCopy];
+        m[@"active"] = @([certs[i][@"id"] isEqual:cert[@"id"]]);
+        certs[i] = m;
+    }
+    sig_certs_save(certs);
+    self.certs = certs; [self.table reloadData];
+}
+
+- (void)deleteCert:(NSDictionary *)cert {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:cert[@"name"] message:T(@"Supprimer ce certificat ?") preferredStyle:UIAlertControllerStyleAlert];
+    __weak SettingsViewController *ws = self;
     [a addAction:[UIAlertAction actionWithTitle:T(@"Supprimer") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){
         [[NSFileManager defaultManager] removeItemAtPath:sig_cert_path(cert, @"p12") error:nil];
         [[NSFileManager defaultManager] removeItemAtPath:sig_cert_path(cert, @"prov") error:nil];
         sig_kc_del(cert[@"id"]);
         sig_schedule_cert_notifications();
         NSMutableArray *certs = sig_certs_load();
-        [certs removeObject:cert];
+        BOOL hadActive = [cert[@"active"] boolValue];
+        for (NSUInteger i = 0; i < certs.count; i++) {
+            if (![certs[i][@"id"] isEqual:cert[@"id"]]) continue;
+            [certs removeObjectAtIndex:i]; break;
+        }
+        if (hadActive || certs.count == 1) for (NSUInteger i = 0; i < certs.count; i++) { NSMutableDictionary *m = [certs[i] mutableCopy]; m[@"active"] = @(i == 0); certs[i] = m; }
         sig_certs_save(certs);
-        self.certs = certs; [self.table reloadData];
+        ws.certs = certs; [ws.table reloadData];
     }]];
     [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)beginReplaceCert:(NSDictionary *)cert {
+    self.pendingPairs = [NSMutableArray array];
+    self.pendingP12 = nil; self.pendingProv = nil;
+    self.replacingCert = cert;
+    self.addedCount = 0;
+    [self openCertPicker];
 }
 #pragma mark - Export / import configuration
 
