@@ -14,14 +14,19 @@ static K2App *apps; static int n_apps;
 static char *r_name, *r_id, *r_sub, *r_desc, *r_web, *r_icon, *r_header, *r_tint;
 static char **strs; static int n_strs, cap_strs;
 
-static char *xdup(const char *s) {
-    if (!s) return NULL;
-    char *r = strdup(s); if (!r) abort();
+static char *xown(char *r) {
+    if (!r) return NULL;
     if (n_strs == cap_strs) {
         cap_strs = cap_strs ? cap_strs * 2 : 256;
         strs = realloc(strs, sizeof(char *) * cap_strs); if (!strs) abort();
     }
     strs[n_strs++] = r; return r;
+}
+
+static char *xdup(const char *s) {
+    if (!s) return NULL;
+    char *r = strdup(s); if (!r) abort();
+    return xown(r);
 }
 
 static int isws(char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; }
@@ -38,7 +43,7 @@ static const char *find_key(const char *p, const char *e, const char *key) {
     return NULL;
 }
 
-static char *jstr(const char *p, const char *e) {
+static char *jstr2(const char *p, const char *e, const char **end) {
     if (!p) return NULL;
     p = skip_ws(p, e);
     if (p >= e || *p != '"') return NULL;
@@ -64,8 +69,13 @@ static char *jstr(const char *p, const char *e) {
         if (n + 2 > cap) { cap *= 2; out = realloc(out, cap); if (!out) abort(); }
         out[n++] = c;
     }
+    if (end) *end = (p < e && *p == '"') ? p + 1 : p;
     out[n] = 0;
     return out;
+}
+
+static char *jstr(const char *p, const char *e) {
+    return jstr2(p, e, NULL);
 }
 
 static char *field(const char *p, const char *e, const char *key) {
@@ -100,35 +110,73 @@ static const char *next_elem(const char *p, const char *e, const char **out_e) {
     return p;
 }
 
+static int key_is(const char *k, size_t kl, const char *lit) {
+    size_t n = strlen(lit);
+    return kl == n && memcmp(k, lit, kl) == 0;
+}
+
+/* reads "key": value and returns the value start; NULL if malformed */
+static const char *read_key(const char *p, const char *e, const char **kp, size_t *kl) {
+    p = skip_ws(p, e);
+    if (p >= e || *p != '"') return NULL;
+    const char *k = p + 1, *q = k;
+    while (q < e && *q != '"') { if (*q == '\\') q++; q++; }
+    if (q >= e) return NULL;
+    *kp = k; *kl = (size_t)(q - k);
+    q = skip_ws(q + 1, e);
+    if (q >= e || *q != ':') return NULL;
+    return skip_ws(q + 1, e);
+}
+
 static void parse_app(K2App *a, const char *s, const char *e) {
     memset(a, 0, sizeof(*a));
-    a->name = xdup(field(s, e, "name"));
-    a->bundle_id = xdup(field(s, e, "bundleIdentifier"));
-    a->developer = xdup(field(s, e, "developerName"));
-    if (!a->developer) a->developer = xdup(field(s, e, "developer"));
-    a->subtitle = xdup(field(s, e, "subtitle"));
-    a->desc = xdup(field(s, e, "localizedDescription"));
-    a->icon_url = xdup(field(s, e, "iconURL"));
-    a->category = xdup(field(s, e, "category"));
-    a->version = xdup(field(s, e, "version"));
-    a->date = xdup(field(s, e, "versionDate"));
-    a->vdesc = xdup(field(s, e, "versionDescription"));
-    a->download_url = xdup(field(s, e, "downloadURL"));
-    const char *vs = find_key(s, e, "versions");
-    if (vs && *vs == '[') {
-        const char *ve; const char *vp = next_elem(vs + 1, e, &ve);
-        if (vp && *vp == '{') {
-            char *v = field(vp, ve, "version"), *d = field(vp, ve, "date"), *bd = field(vp, ve, "buildVersion");
-            char *vd = field(vp, ve, "localizedDescription"), *du = field(vp, ve, "downloadURL");
-            if (v) a->version = xdup(v);
-            if (d) a->date = xdup(d);
-            if (bd) a->build = xdup(bd);
-            if (vd) a->vdesc = xdup(vd);
-            if (du) a->download_url = xdup(du);
-            const char *sv = find_key(vp, ve, "size");
-            if (sv) { char *tmp = jstr(sv, ve); if (tmp) { a->size = atoll(tmp); free(tmp); } }
+    char *dev_name = NULL, *v_version = NULL, *v_date = NULL, *v_build = NULL;
+    char *v_vdesc = NULL, *v_dl = NULL, *v_size = NULL;
+    const char *p = skip_ws(s, e);
+    if (p < e && *p == '{') p++;
+    while (p < e) {
+        p = skip_ws(p, e);
+        if (p >= e || *p == '}') break;
+        if (*p == ',') { p++; continue; }
+        const char *kp; size_t kl;
+        const char *v = read_key(p, e, &kp, &kl);
+        if (!v) break;
+        const char *vend = NULL;
+        if (key_is(kp, kl, "name")) a->name = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "bundleIdentifier")) a->bundle_id = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "developerName")) dev_name = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "developer")) a->developer = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "subtitle")) a->subtitle = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "localizedDescription")) a->desc = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "iconURL")) a->icon_url = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "category")) a->category = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "version")) a->version = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "versionDate")) a->date = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "versionDescription")) a->vdesc = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "downloadURL")) a->download_url = xown(jstr2(v, e, &vend));
+        else if (key_is(kp, kl, "versions")) {
+            if (*v == '[') {
+                const char *ve; const char *vp = next_elem(v + 1, e, &ve);
+                if (vp && *vp == '{') {
+                    v_version = xown(field(vp, ve, "version"));
+                    v_date = xown(field(vp, ve, "date"));
+                    v_build = xown(field(vp, ve, "buildVersion"));
+                    v_vdesc = xown(field(vp, ve, "localizedDescription"));
+                    v_dl = xown(field(vp, ve, "downloadURL"));
+                    const char *sv = find_key(vp, ve, "size");
+                    if (sv) v_size = jstr(sv, ve);
+                }
+            }
         }
+        p = vend ? vend : skip_value(v, e);
     }
+    if (dev_name) a->developer = dev_name;
+    if (v_version) a->version = v_version;
+    if (v_date) a->date = v_date;
+    if (v_build) a->build = v_build;
+    if (v_vdesc) a->vdesc = v_vdesc;
+    if (v_dl) a->download_url = v_dl;
+    if (v_size) { a->size = atoll(v_size); free(v_size); }
     if (!a->version) a->version = xdup("0");
 }
 
@@ -143,10 +191,10 @@ int k2_repo_parse(const char *json, size_t n) {
     if (!json || !n) return 0;
     const char *s = json, *e = json + n;
     k2_repo_clear();
-    r_name = xdup(field(s, e, "name")); r_id = xdup(field(s, e, "identifier"));
-    r_sub = xdup(field(s, e, "subtitle")); r_desc = xdup(field(s, e, "description"));
-    r_web = xdup(field(s, e, "website")); r_icon = xdup(field(s, e, "iconURL"));
-    r_header = xdup(field(s, e, "headerURL")); r_tint = xdup(field(s, e, "tintColor"));
+    r_name = xown(field(s, e, "name")); r_id = xown(field(s, e, "identifier"));
+    r_sub = xown(field(s, e, "subtitle")); r_desc = xown(field(s, e, "description"));
+    r_web = xown(field(s, e, "website")); r_icon = xown(field(s, e, "iconURL"));
+    r_header = xown(field(s, e, "headerURL")); r_tint = xown(field(s, e, "tintColor"));
     const char *ap = find_key(s, e, "apps");
     if (!ap || *ap != '[') { k2_repo_clear(); return 0; }
     const char *p = ap + 1;
