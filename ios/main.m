@@ -754,12 +754,46 @@ static NSString *sig_proxy_download_url(NSString *urlStr) {
     return [NSString stringWithFormat:@"https://sasha-marieterehorst.me/ipa?url=%@", enc];
 }
 
+@interface SigProgressObserver : NSObject
+@property (nonatomic, copy) void (^onFraction)(double);
+@end
+@implementation SigProgressObserver
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if ([object isKindOfClass:NSProgress.class] && self.onFraction) {
+        NSProgress *p = object;
+        if (p.totalUnitCount > 0) self.onFraction(p.fractionCompleted);
+    }
+}
+@end
+
+static NSString *sig_pct_text(double f) {
+    if (f < 0) f = 0;
+    if (f > 1) f = 1;
+    return [NSString stringWithFormat:@"%d %%", (int)(f * 100.0 + 0.5)];
+}
+
+static id sig_dl_observe(NSURLSessionTask *task, void (^progress)(double)) {
+    if (!progress) return nil;
+    SigProgressObserver *obs = [SigProgressObserver new];
+    obs.onFraction = progress;
+    [task.progress addObserver:obs forKeyPath:@"fractionCompleted" options:0 context:NULL];
+    return obs;
+}
+
+static void sig_dl_unobserve(NSURLSessionTask *task, id obs) {
+    if (!obs || !task) return;
+    @try { [task.progress removeObserver:obs forKeyPath:@"fractionCompleted"]; } @catch (id e) {}
+}
+
 // Full download: direct request, then fallback through the home relay on 403 Sidelix/Nabzclan.
-static void sig_run_download(NSString *urlStr, NSString *dest, void (^done)(NSString *errMsg, NSString *dest)) {
+static void sig_run_download(NSString *urlStr, NSString *dest, void (^progress)(double), void (^done)(NSString *errMsg, NSString *dest)) {
     NSURLRequest *req = sig_download_request(urlStr);
     if (!req) { done(T(@"Lien invalide"), nil); return; }
     NSURLSession *dlSess = g_sig_dl_session ?: NSURLSession.sharedSession;
-    [[dlSess downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
+    __block NSURLSessionDownloadTask *task = nil;
+    __block id obs = nil;
+    task = [dlSess downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
+        sig_dl_unobserve(task, obs); obs = nil;
         NSString *errMsg = sig_check_download(loc, resp, err);
         BOOL sidelixBlocked = errMsg && ([errMsg rangeOfString:@"HTTP 403"].location != NSNotFound ||
             [errMsg rangeOfString:@"HTTP 429"].location != NSNotFound ||
@@ -769,20 +803,28 @@ static void sig_run_download(NSString *urlStr, NSString *dest, void (^done)(NSSt
             NSString *purl = sig_proxy_download_url(urlStr);
             sig_log_crash([NSString stringWithFormat:@"DL proxy %@", purl]);
             NSURLRequest *preq = sig_download_request(purl);
-            [[dlSess downloadTaskWithRequest:preq completionHandler:^(NSURL *ploc, NSURLResponse *presp, NSError *perr) {
+            __block NSURLSessionDownloadTask *ptask = nil;
+            __block id pobs = nil;
+            if (progress) progress(0);
+            ptask = [dlSess downloadTaskWithRequest:preq completionHandler:^(NSURL *ploc, NSURLResponse *presp, NSError *perr) {
+                sig_dl_unobserve(ptask, pobs); pobs = nil;
                 NSString *pErr = sig_check_download(ploc, presp, perr);
                 if (pErr) { done(pErr, nil); return; }
                 NSError *se = nil;
                 if (!sig_save_download(ploc, dest, &se)) { done([NSString stringWithFormat:T(@"Sauvegarde IPA échouée : %@"), se.localizedDescription ?: T(@"erreur inconnue")], nil); return; }
                 done(nil, dest);
-            }] resume];
+            }];
+            pobs = sig_dl_observe(ptask, progress);
+            [ptask resume];
             return;
         }
         if (errMsg) { done(errMsg, nil); return; }
         NSError *se = nil;
         if (!sig_save_download(loc, dest, &se)) { done([NSString stringWithFormat:T(@"Sauvegarde IPA échouée : %@"), se.localizedDescription ?: T(@"erreur inconnue")], nil); return; }
         done(nil, dest);
-    }] resume];
+    }];
+    obs = sig_dl_observe(task, progress);
+    [task resume];
 }
 
 static void sig_alert(UIViewController *vc, NSString *title, NSString *msg) {
@@ -2166,16 +2208,39 @@ static void sig_replaced_add(NSString *oldBid, NSString *newBid) {
 #pragma mark - Signer
 
 @interface SigSigner : NSObject
-+ (void)signIPA:(NSString *)ipaPath name:(NSString *)name bundle:(NSString *)bundle version:(NSString *)version minOS:(NSString *)minOS cert:(NSDictionary *)cert injectTweaks:(BOOL)inject completion:(void (^)(NSString *outPath, NSString *error))cb;
++ (void)signIPA:(NSString *)ipaPath name:(NSString *)name bundle:(NSString *)bundle version:(NSString *)version minOS:(NSString *)minOS cert:(NSDictionary *)cert injectTweaks:(BOOL)inject progress:(void (^)(double))progress completion:(void (^)(NSString *outPath, NSString *error))cb;
 @end
+static void sig_sign_unzip_cb(void *ctx, double f) {
+    void (^b)(double) = (__bridge void (^)(double))ctx;
+    b(f * 0.10);
+}
+static void sig_sign_zip_cb(void *ctx, double f) {
+    void (^b)(double) = (__bridge void (^)(double))ctx;
+    b(0.30 + f * 0.70);
+}
 @implementation SigSigner
-+ (void)signIPA:(NSString *)ipaPath name:(NSString *)name bundle:(NSString *)bundle version:(NSString *)version minOS:(NSString *)minOS cert:(NSDictionary *)cert injectTweaks:(BOOL)inject completion:(void (^)(NSString *, NSString *))cb {
++ (void)signIPA:(NSString *)ipaPath name:(NSString *)name bundle:(NSString *)bundle version:(NSString *)version minOS:(NSString *)minOS cert:(NSDictionary *)cert injectTweaks:(BOOL)inject progress:(void (^)(double))progress completion:(void (^)(NSString *, NSString *))cb {
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSFileManager *fm = NSFileManager.defaultManager;
         NSString *work = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"sig-sign-%@", NSUUID.UUID.UUIDString]];
         NSString *err = nil;
         NSString *out = nil;
-        if (sig_unzip(ipaPath.UTF8String, work.UTF8String) != 0) err = T(@"Extraction IPA échouée");
+        __block double lastP = -1;
+        NSObject *plock = [NSObject new];
+        void (^rep)(double) = ^(double f) {
+            if (!progress) return;
+            if (f < 0) f = 0;
+            if (f > 1) f = 1;
+            @synchronized(plock) {
+                if (f < 1.0 && f - lastP < 0.01) return;
+                lastP = f;
+            }
+            progress(f);
+        };
+        rep(0);
+        void (^unzipB)(double) = [^(double f){ rep(f); } copy];
+        if (sig_unzip_progress(ipaPath.UTF8String, work.UTF8String, sig_sign_unzip_cb, (__bridge void *)unzipB) != 0) err = T(@"Extraction IPA échouée");
+        rep(0.10);
         NSString *app = err ? nil : sig_find_app(work);
         if (!err && !app) err = T(@"Payload/*.app introuvable");
         if (!err) {
@@ -2254,13 +2319,16 @@ static void sig_replaced_add(NSString *oldBid, NSString *newBid) {
                 }
             }
             if (!err) {
+                rep(0.30);
                 NSString *base = [[ipaPath.lastPathComponent stringByDeletingPathExtension] stringByAppendingString:@"-signe.ipa"];
                 out = [sig_docs(@"Signes") stringByAppendingPathComponent:sig_safe(base)];
                 [fm removeItemAtPath:out error:nil];
-                if (sig_zip_dir(work.UTF8String, out.UTF8String) != 0) { err = T(@"Création de l'IPA signée échouée"); out = nil; }
+                void (^zipB)(double) = [^(double f){ rep(f); } copy];
+                if (sig_zip_dir_progress(work.UTF8String, out.UTF8String, sig_sign_zip_cb, (__bridge void *)zipB) != 0) { err = T(@"Création de l'IPA signée échouée"); out = nil; }
             }
         }
         [fm removeItemAtPath:work error:nil];
+        if (!err) rep(1);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (out) sig_notify_files();
             cb(out, err);
@@ -2322,7 +2390,11 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
         if ([f.pathExtension.lowercaseString isEqualToString:@"dylib"]) dylibs++;
     UIAlertController *wait = [UIAlertController alertControllerWithTitle:T(@"Signature") message:T(@"En cours…") preferredStyle:UIAlertControllerStyleAlert];
     [vc presentViewController:wait animated:YES completion:nil];
-    [SigSigner signIPA:path name:nil bundle:nil version:nil minOS:nil cert:cert injectTweaks:(dylibs > 0) completion:^(NSString *out, NSString *err) {
+    [SigSigner signIPA:path name:nil bundle:nil version:nil minOS:nil cert:cert injectTweaks:(dylibs > 0) progress:^(double f) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            wait.message = [NSString stringWithFormat:@"%@ — %@", T(@"En cours…"), sig_pct_text(f)];
+        });
+    } completion:^(NSString *out, NSString *err) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (err) { sig_log_crash([NSString stringWithFormat:@"INSTALL sign ERR %@", err]); [wait dismissViewControllerAnimated:YES completion:^{ sig_alert(vc, T(@"Échec signature"), err); }]; return; }
             sig_log_crash([NSString stringWithFormat:@"INSTALL sign OK %@", out.lastPathComponent ?: @"?"]);
@@ -3495,7 +3567,11 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
     UIAlertController *wait = [UIAlertController alertControllerWithTitle:T(@"Téléchargement") message:a.name preferredStyle:UIAlertControllerStyleAlert];
     [self presentViewController:wait animated:YES completion:nil];
     NSString *dest = [sig_docs(@"Importes") stringByAppendingPathComponent:[sig_safe(a.name) stringByAppendingString:@".ipa"]];
-    sig_run_download(a.downloadURL, dest, ^(NSString *errMsg, NSString *saved) {
+    sig_run_download(a.downloadURL, dest, ^(double f) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            wait.title = [NSString stringWithFormat:@"%@ %@", T(@"Téléchargement"), sig_pct_text(f)];
+        });
+    }, ^(NSString *errMsg, NSString *saved) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [wait dismissViewControllerAnimated:YES completion:^{
                 if (errMsg) { sig_alert(self, T(@"Erreur"), errMsg); return; }
@@ -3855,7 +3931,11 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
     void (^go)(BOOL) = ^(BOOL doInject) {
         UIAlertController *wait = [UIAlertController alertControllerWithTitle:T(@"Signature") message:T(@"En cours…") preferredStyle:UIAlertControllerStyleAlert];
         [self presentViewController:wait animated:YES completion:nil];
-        [SigSigner signIPA:path name:name bundle:bundle version:version minOS:nil cert:cert injectTweaks:doInject completion:^(NSString *out, NSString *err) {
+        [SigSigner signIPA:path name:name bundle:bundle version:version minOS:nil cert:cert injectTweaks:doInject progress:^(double f) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                wait.message = [NSString stringWithFormat:@"%@ — %@", T(@"En cours…"), sig_pct_text(f)];
+            });
+        } completion:^(NSString *out, NSString *err) {
             [wait dismissViewControllerAnimated:YES completion:^{
                 if (err) { sig_alert(self, T(@"Échec signature"), err); return; }
                 [self startInstall:out];
@@ -3981,6 +4061,7 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
 @property (strong, nonatomic) NSMutableDictionary<NSString *, NSString *> *prefetched;
 @property (strong, nonatomic) NSMutableDictionary<NSString *, NSString *> *prefetchErrors;
 @property (strong, nonatomic) NSMutableDictionary<NSString *, NSMutableArray *> *prefetchWaiters;
+@property (strong, nonatomic) NSMutableDictionary<NSString *, NSNumber *> *prefetchProgress;
 @property (nonatomic) NSInteger prefetchGen;
 @property (nonatomic) NSInteger prefetchActive;
 @property (nonatomic) NSInteger prefetchNext;
@@ -4516,6 +4597,7 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
     self.prefetched = [NSMutableDictionary dictionary];
     self.prefetchErrors = [NSMutableDictionary dictionary];
     self.prefetchWaiters = [NSMutableDictionary dictionary];
+    self.prefetchProgress = [NSMutableDictionary dictionary];
     self.prefetchActive = 0;
     self.prefetchNext = 0;
     [self prefetchPump];
@@ -4526,7 +4608,7 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
     self.batchRunning = NO;
     self.batchWaitingOpen = NO;
     self.prefetchGen++;
-    self.prefetched = nil; self.prefetchErrors = nil; self.prefetchWaiters = nil;
+    self.prefetched = nil; self.prefetchErrors = nil; self.prefetchWaiters = nil; self.prefetchProgress = nil;
     self.prefetchActive = 0; self.prefetchNext = 0;
     [self.batchTimer invalidate];
     self.batchTimer = nil;
@@ -4548,10 +4630,16 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
         NSString *fname = [NSString stringWithFormat:@"%@-%@.ipa", sig_safe(it.name), sig_safe(app.version)];
         NSString *dest = [sig_docs(@"Importes") stringByAppendingPathComponent:fname];
         self.prefetchActive++;
-        sig_run_download(app.downloadURL, dest, ^(NSString *errMsg, NSString *saved) {
+        sig_run_download(app.downloadURL, dest, ^(double f) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UpdateViewController *s = ws; if (!s || s.prefetchGen != gen) return;
+                s.prefetchProgress[key] = @(f);
+            });
+        }, ^(NSString *errMsg, NSString *saved) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 UpdateViewController *s = ws; if (!s || s.prefetchGen != gen) return;
                 s.prefetchActive--;
+                [s.prefetchProgress removeObjectForKey:key];
                 if (errMsg) s.prefetchErrors[key] = errMsg; else if (saved) s.prefetched[key] = saved;
                 NSMutableArray *waiters = s.prefetchWaiters[key];
                 [s.prefetchWaiters removeObjectForKey:key];
@@ -4577,7 +4665,7 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
         NSUInteger done = (NSUInteger)self.batchIndex;
         self.batchRunning = NO;
         self.prefetchGen++;
-        self.prefetched = nil; self.prefetchErrors = nil; self.prefetchWaiters = nil;
+        self.prefetched = nil; self.prefetchErrors = nil; self.prefetchWaiters = nil; self.prefetchProgress = nil;
         self.batchItems = nil;
         [self.batchTimer invalidate];
         self.batchTimer = nil;
@@ -4597,10 +4685,19 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
         : [NSString stringWithFormat:T(@"Téléchargement (%lu/%lu)"), (unsigned long)pos, (unsigned long)total];
     UIAlertController *wait = [UIAlertController alertControllerWithTitle:title message:app.name preferredStyle:UIAlertControllerStyleAlert];
     __weak UpdateViewController *ws = self;
+    __block NSTimer *dlTimer = nil;
     [self presentViewController:wait animated:YES completion:^{
         UpdateViewController *s = ws; if (!s || !s.batchRunning) return;
+        if (!ready) {
+            dlTimer = [NSTimer scheduledTimerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *timer) {
+                UpdateViewController *s2 = ws; if (!s2 || !s2.batchRunning) { [timer invalidate]; return; }
+                NSNumber *pv = s2.prefetchProgress[key];
+                wait.message = [NSString stringWithFormat:@"%@ — %@", app.name, pv ? sig_pct_text(pv.doubleValue) : T(@"En cours…")];
+            }];
+        }
         [s batchDownloadAtIndex:idx completion:^(NSString *errMsg, NSString *saved) {
             dispatch_async(dispatch_get_main_queue(), ^{
+                [dlTimer invalidate]; dlTimer = nil;
                 UpdateViewController *ss = ws; if (!ss || !ss.batchRunning) return;
                 if (errMsg || !saved) {
                     [wait dismissViewControllerAnimated:YES completion:^{
@@ -4615,7 +4712,11 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
                 long dylibs = 0;
                 for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:sig_docs(@"Tweaks") error:nil])
                     if ([f.pathExtension.lowercaseString isEqualToString:@"dylib"]) dylibs++;
-                [SigSigner signIPA:saved name:app.name bundle:app.bundleId version:sig_cand_ver(app) minOS:nil cert:cert injectTweaks:(dylibs > 0) completion:^(NSString *out, NSString *err) {
+                [SigSigner signIPA:saved name:app.name bundle:app.bundleId version:sig_cand_ver(app) minOS:nil cert:cert injectTweaks:(dylibs > 0) progress:^(double f) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        wait.message = [NSString stringWithFormat:@"%@ — %@", app.name, sig_pct_text(f)];
+                    });
+                } completion:^(NSString *out, NSString *err) {
                     dispatch_async(dispatch_get_main_queue(), ^{
                         UpdateViewController *sss = ws; if (!sss || !sss.batchRunning) return;
                         if (err || !out) {
@@ -4673,7 +4774,11 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
     [self presentViewController:wait animated:YES completion:nil];
     NSString *fname = [NSString stringWithFormat:@"%@-%@.ipa", sig_safe(it.name), sig_safe(app.version)];
     NSString *dest = [sig_docs(@"Importes") stringByAppendingPathComponent:fname];
-    sig_run_download(app.downloadURL, dest, ^(NSString *errMsg, NSString *saved) {
+    sig_run_download(app.downloadURL, dest, ^(double f) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            wait.title = [NSString stringWithFormat:@"%@ %@", T(@"Téléchargement"), sig_pct_text(f)];
+        });
+    }, ^(NSString *errMsg, NSString *saved) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [wait dismissViewControllerAnimated:YES completion:^{
                 if (errMsg) { sig_alert(self, T(@"Erreur"), errMsg); return; }
