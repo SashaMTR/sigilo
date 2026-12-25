@@ -25,7 +25,7 @@ Sigilo is a native iOS 26+ multi-source client for AltStore/Feather-compatible a
 
 ## Install
 
-Download Sigilo-v1.1.ipa from the [v1.1 release](https://github.com/SashaMTR/sigilo/releases/tag/v1.1) and import it into Feather, KSign or AltStore to re-sign it with your certificate. You can also install it with any signing tool you usually use.
+Download the latest IPA (`Sigilo-vX.Y.ipa`) from the [latest release](https://github.com/SashaMTR/sigilo/releases/latest) and import it into Feather, KSign or AltStore to re-sign it with your certificate. You can also install it with any signing tool you usually use.
 
 After the first install, updates can be installed directly from Sigilo: Settings → Update Sigilo. The app checks the latest GitHub release and installs it with your imported certificate.
 
