@@ -266,6 +266,7 @@ static NSString *T(NSString *s) {
             @"Impossible de vérifier les mises à jour : %@": @"Could not check for updates: %@",
             @"Réponse GitHub invalide": @"Invalid GitHub response",
             @"Aucun IPA dans la dernière release GitHub.": @"No IPA asset in the latest GitHub release.",
+            @"Retour": @"Back",
             @"Renommer": @"Rename",
             @"Remplacer les fichiers (.p12 + .mobileprovision)": @"Replace files (.p12 + .mobileprovision)",
             @"Définir par défaut": @"Set as default",
@@ -506,6 +507,7 @@ static NSString *T(NSString *s) {
             @"Impossible de vérifier les mises à jour : %@": @"No se pudieron comprobar las actualizaciones: %@",
             @"Réponse GitHub invalide": @"Respuesta de GitHub no válida",
             @"Aucun IPA dans la dernière release GitHub.": @"No hay IPA en la última release de GitHub.",
+            @"Retour": @"Volver",
             @"Renommer": @"Renombrar",
             @"Remplacer les fichiers (.p12 + .mobileprovision)": @"Reemplazar los archivos (.p12 + .mobileprovision)",
             @"Définir par défaut": @"Definir por defecto",
@@ -2471,6 +2473,8 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
 @interface SigAppDetailViewController : UIViewController
 @property (nonatomic, strong) SigApp *app;
 @property (nonatomic, copy) void (^onInstall)(SigApp *app);
+@property (nonatomic, strong) NSLayoutConstraint *shotsHeightConstraint;
+@property (nonatomic, strong) NSMutableArray<NSLayoutConstraint *> *shotSizeConstraints;
 @end
 
 @implementation SigAppDetailViewController
@@ -2488,9 +2492,32 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     [l setContentHuggingPriority:UILayoutPriorityDefaultHigh forAxis:UILayoutConstraintAxisVertical];
     return l;
 }
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.navigationController setNavigationBarHidden:NO animated:animated];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    // Screenshots adapt to the iPhone size (portrait ratio, capped height, leaves a peek of the next one).
+    if (self.shotsHeightConstraint) {
+        CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
+        CGFloat sh = MIN(400.0, MAX(220.0, h * 0.46));
+        CGFloat sw = MIN(w - 100.0, MAX(120.0, sh * 0.46));
+        sh = sw / 0.46;
+        self.shotsHeightConstraint.constant = sh;
+        for (NSLayoutConstraint *c in self.shotSizeConstraints) {
+            c.constant = (c.firstAttribute == NSLayoutAttributeWidth) ? sw : sh;
+        }
+    }
+}
+- (void)goBack {
+    [self.navigationController popViewControllerAnimated:YES];
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = self.app.name;
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"chevron.left"] style:UIBarButtonItemStylePlain target:self action:@selector(goBack)];
+    self.navigationItem.leftBarButtonItem.accessibilityLabel = T(@"Retour");
     sig_apply_bg(self);
     UIScrollView *scroll = [[UIScrollView alloc] init];
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2581,8 +2608,10 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
         hstack.axis = UILayoutConstraintAxisHorizontal; hstack.spacing = 10;
         hstack.translatesAutoresizingMaskIntoConstraints = NO;
         [hs addSubview:hstack];
+        self.shotsHeightConstraint = [hs.heightAnchor constraintEqualToConstant:400];
+        self.shotSizeConstraints = [NSMutableArray array];
         [NSLayoutConstraint activateConstraints:@[
-            [hs.heightAnchor constraintEqualToConstant:400],
+            self.shotsHeightConstraint,
             [hstack.topAnchor constraintEqualToAnchor:hs.contentLayoutGuide.topAnchor],
             [hstack.bottomAnchor constraintEqualToAnchor:hs.contentLayoutGuide.bottomAnchor],
             [hstack.leadingAnchor constraintEqualToAnchor:hs.contentLayoutGuide.leadingAnchor],
@@ -2598,9 +2627,10 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
             iv.clipsToBounds = YES;
             iv.backgroundColor = UIColor.secondarySystemBackgroundColor;
             iv.layer.cornerRadius = 16; iv.layer.cornerCurve = kCACornerCurveContinuous;
-            [NSLayoutConstraint activateConstraints:@[
-                [iv.widthAnchor constraintEqualToConstant:190], [iv.heightAnchor constraintEqualToConstant:400]
-            ]];
+            NSLayoutConstraint *cw = [iv.widthAnchor constraintEqualToConstant:190];
+            NSLayoutConstraint *ch = [iv.heightAnchor constraintEqualToConstant:400];
+            [self.shotSizeConstraints addObjectsFromArray:@[cw, ch]];
+            [NSLayoutConstraint activateConstraints:@[cw, ch]];
             [hstack addArrangedSubview:iv];
             [SigIconLoader load:u completion:^(UIImage *img) { if (img) iv.image = img; }];
         }
@@ -2734,19 +2764,22 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     UIEdgeInsets ins = self.view.safeAreaInsets;
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
+    CGFloat margin = w >= 430 ? 20.0 : 16.0;
     CGFloat top = ins.top + 6;
-    self.titleLabel.frame = CGRectMake(20, top - 2, w - 90, 42);
-    self.plusBtn.frame = CGRectMake(w - 60, top + 1, 40, 40);
-    self.search.frame = CGRectMake(16, top + 50, w - 32, 50);
+    CGFloat plusW = 40.0;
+    self.titleLabel.frame = CGRectMake(margin, top - 2, w - margin * 2 - plusW - 12, 42);
+    self.plusBtn.frame = CGRectMake(w - margin - plusW, top + 1, plusW, plusW);
+    self.search.frame = CGRectMake(margin, top + 50, w - margin * 2, 50);
     CGFloat chipsY = top + 106;
-    CGFloat instW = 104;
-    self.sourceBtn.frame = CGRectMake(16, chipsY, w - 32 - instW - 8, 34);
-    self.installedBtn.frame = CGRectMake(w - 16 - instW, chipsY, instW, 34);
-    self.sectionLabel.frame = CGRectMake(22, chipsY + 44, w - 110, 16);
-    self.sortBtn.frame = CGRectMake(w - 102, chipsY + 38, 82, 28);
+    CGFloat instW = MIN(120.0, MAX(92.0, w * 0.27));
+    self.sourceBtn.frame = CGRectMake(margin, chipsY, w - margin * 2 - instW - 8, 34);
+    self.installedBtn.frame = CGRectMake(w - margin - instW, chipsY, instW, 34);
+    self.sectionLabel.frame = CGRectMake(margin + 6, chipsY + 44, w - margin * 2 - 90, 16);
+    self.sortBtn.frame = CGRectMake(w - margin - 86, chipsY + 38, 86, 28);
     CGFloat y = chipsY + 66;
     self.table.frame = CGRectMake(0, y, w, h - y);
-    self.table.contentInset = UIEdgeInsetsMake(4, 0, 12, 0);
+    self.table.contentInset = UIEdgeInsetsMake(4, 0, MAX(12.0, ins.bottom + 8), 0);
+    self.table.verticalScrollIndicatorInsets = UIEdgeInsetsMake(0, 0, ins.bottom, 0);
 }
 
 - (void)viewWillAppear:(BOOL)animated {
