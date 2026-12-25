@@ -1305,11 +1305,56 @@ static NSString *sig_find_app(NSString *work) {
 
 static void sig_chmod(NSString *path, mode_t m) { chmod(path.UTF8String, m); }
 
+// Fast ISO-8601 parser (YYYY-MM-DD, optional THH:MM:SS[.frac][Z|±HH:MM]): returns Unix seconds, 0 if not ISO.
+static double sig_parse_iso_utc(const char *s) {
+    if (!s || !*s) return 0;
+    if (!(s[0] >= '0' && s[0] <= '9')) return 0;
+    int Y = 0, M = 0, D = 0;
+    if (sscanf(s, "%4d-%2d-%2d", &Y, &M, &D) != 3) return 0;
+    if (Y < 1970 || Y > 9999 || M < 1 || M > 12 || D < 1 || D > 31) return 0;
+    const char *p = s + 10;
+    int H = 0, Mi = 0, S = 0, off = 0;
+    double frac = 0;
+    if (*p == 'T' || *p == 't' || *p == ' ') {
+        p++;
+        if (!(p[0] >= '0' && p[0] <= '9')) return 0;
+        if (sscanf(p, "%2d:%2d:%2d", &H, &Mi, &S) < 2) return 0;
+        while (*p >= '0' && *p <= '9') p++;
+        if (*p == ':') { p++; while (*p >= '0' && *p <= '9') p++; }
+        if (*p == '.') {
+            p++;
+            double mul = 0.1;
+            while (*p >= '0' && *p <= '9') { frac += (*p - '0') * mul; mul *= 0.1; p++; }
+        }
+        if (*p == '+' || *p == '-') {
+            int sign = (*p == '-') ? -1 : 1;
+            p++;
+            int oh = 0, om = 0;
+            sscanf(p, "%2d:%2d", &oh, &om);
+            if (p[2] != ':') sscanf(p, "%2d%2d", &oh, &om);
+            off = sign * (oh * 3600 + om * 60);
+        }
+    }
+    // days_from_civil (Howard Hinnant), UTC
+    int y2 = Y - (M <= 2 ? 1 : 0);
+    int era = (y2 >= 0 ? y2 : y2 - 399) / 400;
+    unsigned yoe = (unsigned)(y2 - era * 400);
+    unsigned doy = (unsigned)((153 * (M + (M > 2 ? -3 : 9)) + 2) / 5 + D - 1);
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    long long days = (long long)era * 146097 + (long long)doe - 719468;
+    double t = (double)days * 86400.0 + H * 3600 + Mi * 60 + S + frac - off;
+    return t > 0 ? t : 0;
+}
+
 static NSDate *sig_parse_date(const char *s) {
     if (!s || !*s) return nil;
+    // Common ISO-8601 dates: no NSString, no NSISO8601DateFormatter (creating those on the main
+    // thread during the first date sort froze the UI for hundreds of ms).
+    double iso = sig_parse_iso_utc(s);
+    if (iso > 0) return [NSDate dateWithTimeIntervalSince1970:iso];
     NSString *str = [NSString stringWithUTF8String:s];
     if (!str.length) return nil;
-    // Per-thread formatters: dates are parsed lazily (main thread sort or detail view).
+    // Per-thread formatters: fallback for exotic date formats only.
     NSMutableDictionary *td = [NSThread currentThread].threadDictionary;
     NSISO8601DateFormatter *f = td[@"sig.iso.frac"];
     NSISO8601DateFormatter *f2 = td[@"sig.iso.plain"];
@@ -1420,7 +1465,8 @@ static NSDate *sig_parse_date(const char *s) {
 
 @interface SigApp : NSObject
 @property (nonatomic, copy) NSString *name, *bundleId, *version, *developer, *iconURL, *downloadURL, *sourceName;
-@property (nonatomic, copy) NSString *dateRaw, *bundleIdLower, *sortKey, *groupKey;
+@property (nonatomic, copy) NSString *dateRaw, *bundleIdLower, *nameLower, *devLower, *sortKey, *groupKey;
+@property (nonatomic, copy) NSString *srcBase, *srcVarKey, *srcVarVer, *srcCoreVer;
 @property (nonatomic, strong, readonly) NSDate *date;
 @end
 @implementation SigApp {
@@ -1450,6 +1496,11 @@ static dispatch_queue_t sig_parse_queue(void) {
     return q;
 }
 
+static void sig_src_parts(NSString *name, NSString **baseOut, NSString **varKeyOut, NSString **varVerOut, NSString **coreVerOut);
+// Updates catalog index (base/variant/version per app): rebuilt only when the catalog changes.
+static NSArray<NSArray<NSString *> *> *g_updMeta = nil;
+static NSDictionary<NSString *, NSMutableArray<NSNumber *> *> *g_updByBid = nil, *g_updByBase = nil;
+static NSUInteger g_updCatalogGen = 0, g_updIndexGen = 0;
 // Shared catalog Sources -> Updates (updated on the main thread only).
 static NSMutableArray<SigApp *> *g_sig_catalog = nil;
 static NSString *const kSigCatalogChanged = @"sigilo_catalog_changed";
@@ -1511,10 +1562,17 @@ static NSArray<SigApp *> *sig_parse_apps(NSData *body, NSString *sourceName) {
         if (!nm.length) nm = a.bundleId.length ? a.bundleId : @"?";
         a.name = nm;
         a.bundleIdLower = a.bundleId.length ? a.bundleId.lowercaseString : @"";
+        a.nameLower = nm.lowercaseString;
         a.sortKey = sig_sort_key(nm);
+        {
+            NSString *sb = nil, *sv = nil, *svv = nil, *scv = nil;
+            sig_src_parts(nm, &sb, &sv, &svv, &scv);
+            a.srcBase = sb ?: @""; a.srcVarKey = sv ?: @""; a.srcVarVer = svv ?: @""; a.srcCoreVer = scv ?: @"";
+        }
         v = k2_app_get(i, "version"); a.version = v ? [NSString stringWithUTF8String:v] : @"";
         v = k2_app_get(i, "developerName"); if (!v) v = k2_app_get(i, "developer");
         a.developer = v ? [NSString stringWithUTF8String:v] : @"";
+        a.devLower = a.developer.length ? a.developer.lowercaseString : @"";
         v = k2_app_get(i, "iconURL"); a.iconURL = v ? [NSString stringWithUTF8String:v] : @"";
         v = k2_app_get(i, "downloadURL"); a.downloadURL = v ? [NSString stringWithUTF8String:v] : @"";
         v = k2_app_get(i, "versionDate"); if (v && *v) a.dateRaw = [NSString stringWithUTF8String:v];
@@ -1673,14 +1731,12 @@ static void sig_src_parts(NSString *name, NSString **baseOut, NSString **varKeyO
     if (coreVerOut) *coreVerOut = coreVer;
 }
 static NSString *sig_variant_label(SigApp *a) {
-    NSString *base = nil, *vk = nil, *vv = nil, *cv = nil;
-    sig_src_parts(a.name, &base, &vk, &vv, &cv);
+    NSString *vk = a.srcVarKey ?: @"", *vv = a.srcVarVer ?: @"";
     if (!vk.length) return @"Core";
     return vv.length ? [NSString stringWithFormat:@"%@ %@", vk, vv] : vk;
 }
 static NSString *sig_cand_ver(SigApp *a) {
-    NSString *base = nil, *vk = nil, *vv = nil, *cv = nil;
-    sig_src_parts(a.name, &base, &vk, &vv, &cv);
+    NSString *vk = a.srcVarKey ?: @"", *vv = a.srcVarVer ?: @"";
     if (vk.length && vv.length) return vv;
     return a.version ?: @"";
 }
@@ -2816,6 +2872,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     sig_log_crash(@"L0 loadSources start");
     self.loadGen++;
     NSInteger gen = self.loadGen;
+    g_updCatalogGen++;
     [self.apps removeAllObjects];
     [self.sourceCounts removeAllObjects];
     [self.sourceErrors removeAllObjects];
@@ -2837,6 +2894,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
         SourcesViewController *s = weakSelf; if (!s || s.loadGen != gen) return;
         [s.apps addObjectsFromArray:parsed];
         [sig_catalog_shared() addObjectsFromArray:parsed];
+        g_updCatalogGen++;
         s.sourceCounts[name] = @(parsed.count);
         [s setSourceError:errStr forSource:name];
         [s scheduleRefreshLoadedApps];
@@ -2865,6 +2923,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
         }];
         [shared removeObjectsAtIndexes:oldShared];
         [shared addObjectsFromArray:parsed];
+        g_updCatalogGen++;
         s.sourceCounts[name] = @(parsed.count);
         [s setSourceError:errStr forSource:name];
         [s scheduleRefreshLoadedApps];
@@ -2946,7 +3005,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     NSDictionary<NSString *, NSString *> *repl = sig_replaced_all();
     for (NSString *old in repl) if ([bids containsObject:repl[old]]) [fastBids addObject:old];
     NSMutableArray<SigApp *> *out = [NSMutableArray array];
-    NSString *q = self.query ?: @"";
+    NSString *ql = self.query.length ? self.query.lowercaseString : @"";
     NSDate *cutoff = nil;
     if (self.sortMode >= 4) {
         double days = self.sortMode == 4 ? 1 : self.sortMode == 5 ? 3 : self.sortMode == 6 ? 7 : 30;
@@ -2956,10 +3015,10 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
         if (cutoff && (!a.date || [a.date compare:cutoff] == NSOrderedAscending)) continue;
         if (self.selectedSource && ![a.sourceName isEqualToString:self.selectedSource]) continue;
         if (self.installedOnly && (!sig_app_maybe_installed(a, fastBids) || !sig_app_is_installed(a, sets))) continue;
-        if (q.length) {
-            if (![a.name localizedCaseInsensitiveContainsString:q] &&
-                ![a.bundleId localizedCaseInsensitiveContainsString:q] &&
-                ![a.developer localizedCaseInsensitiveContainsString:q]) continue;
+        if (ql.length) {
+            if (![a.nameLower containsString:ql] &&
+                ![a.bundleIdLower containsString:ql] &&
+                ![a.devLower containsString:ql]) continue;
         }
         [out addObject:a];
     }
@@ -3693,6 +3752,7 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
 }
 
 - (void)rebuildItems {
+    NSTimeInterval t0 = NSProcessInfo.processInfo.systemUptime;
     NSString *diag = nil;
     NSArray<NSDictionary *> *installed = sig_installed_apps(&diag);
     self.detectStatus = diag;
@@ -3780,27 +3840,36 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
         NSMutableSet<NSString *> *vs = versByBase[ak]; if (!vs) versByBase[ak] = vs = [NSMutableSet set];
         NSString *vv = a[@"version"]; if (vv.length) [vs addObject:vv];
     }
-    // Single precomputation of the catalog (name/bundle -> base, variant, version) + index by bundle/base.
-    NSUInteger ccount = self.catalog.count;
-    NSMutableArray<NSArray<NSString *> *> *meta = [NSMutableArray arrayWithCapacity:ccount];
-    NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *byBid = [NSMutableDictionary dictionary];
-    NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *byBase = [NSMutableDictionary dictionary];
-    for (NSUInteger ci = 0; ci < ccount; ci++) {
-        SigApp *c = self.catalog[ci];
-        NSString *cb = c.bundleId.lowercaseString ?: @"";
-        NSString *cbase = nil, *cvk = nil, *cvv = nil, *ccv = nil;
-        sig_src_parts(c.name, &cbase, &cvk, &cvv, &ccv);
-        cbase = cbase ?: @""; cvk = cvk ?: @"";
-        NSString *ver = (cvk.length && cvv.length) ? cvv : (c.version ?: @"");
-        [meta addObject:@[cb, cbase, cvk, ver, c.sourceName ?: @""]];
-        if (cb.length) {
-            NSMutableArray<NSNumber *> *a = byBid[cb]; if (!a) byBid[cb] = a = [NSMutableArray array];
-            [a addObject:@(ci)];
+    // Catalog index (name/bundle -> base, variant, version): built once per catalog generation,
+    // reused on every later tab switch / refresh. Parts are precomputed on SigApp at parse time.
+    NSArray<NSArray<NSString *> *> *meta;
+    NSDictionary<NSString *, NSMutableArray<NSNumber *> *> *byBid, *byBase;
+    BOOL idxCached = (g_updMeta != nil && g_updIndexGen == g_updCatalogGen);
+    if (idxCached) {
+        meta = g_updMeta; byBid = g_updByBid; byBase = g_updByBase;
+    } else {
+        NSUInteger ccount = self.catalog.count;
+        NSMutableArray<NSArray<NSString *> *> *m = [NSMutableArray arrayWithCapacity:ccount];
+        NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *bb = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *bbase = [NSMutableDictionary dictionary];
+        for (NSUInteger ci = 0; ci < ccount; ci++) {
+            SigApp *c = self.catalog[ci];
+            NSString *cb = c.bundleIdLower ?: @"";
+            NSString *cbase = c.srcBase ?: @"";
+            NSString *cvk = c.srcVarKey ?: @"";
+            NSString *ver = (cvk.length && c.srcVarVer.length) ? c.srcVarVer : (c.version ?: @"");
+            [m addObject:@[cb, cbase, cvk, ver, c.sourceName ?: @""]];
+            if (cb.length) {
+                NSMutableArray<NSNumber *> *a = bb[cb]; if (!a) bb[cb] = a = [NSMutableArray array];
+                [a addObject:@(ci)];
+            }
+            if (cbase.length) {
+                NSMutableArray<NSNumber *> *a = bbase[cbase]; if (!a) bbase[cbase] = a = [NSMutableArray array];
+                [a addObject:@(ci)];
+            }
         }
-        if (cbase.length) {
-            NSMutableArray<NSNumber *> *a = byBase[cbase]; if (!a) byBase[cbase] = a = [NSMutableArray array];
-            [a addObject:@(ci)];
-        }
+        meta = m; byBid = bb; byBase = bbase;
+        g_updMeta = meta; g_updByBid = byBid; g_updByBase = byBase; g_updIndexGen = g_updCatalogGen;
     }
     NSMutableArray<SigUpdateItem *> *upd = [NSMutableArray array], *cur = [NSMutableArray array], *unk = [NSMutableArray array];
     for (NSDictionary *inst in allInst) {
@@ -3897,6 +3966,9 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
     self.navigationController.tabBarItem.badgeValue = badge;
     [self.table reloadData];
     [self updateHeader];
+    sig_log_crash([NSString stringWithFormat:@"UPD rebuild %.0f ms idx=%@ catalog=%lu inst=%lu",
+        (NSProcessInfo.processInfo.systemUptime - t0) * 1000.0, idxCached ? @"cache" : @"build",
+        (unsigned long)self.catalog.count, (unsigned long)allInst.count]);
 }
 
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tv trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
