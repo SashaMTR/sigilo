@@ -2675,7 +2675,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = self.app.name;
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"chevron.left"] style:UIBarButtonItemStylePlain target:self action:@selector(goBack)];
     self.navigationItem.leftBarButtonItem.accessibilityLabel = T(@"Retour");
     sig_apply_bg(self);
