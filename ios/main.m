@@ -2747,6 +2747,17 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    self.edgesForExtendedLayout = UIRectEdgeAll;
+    self.extendedLayoutIncludesOpaqueBars = YES;
+    UINavigationBarAppearance *detailNav = [[UINavigationBarAppearance alloc] init];
+    [detailNav configureWithTransparentBackground];
+    detailNav.backgroundColor = UIColor.clearColor;
+    detailNav.backgroundEffect = nil;
+    detailNav.shadowColor = UIColor.clearColor;
+    UINavigationBar *bar = self.navigationController.navigationBar;
+    bar.scrollEdgeAppearance = detailNav;
+    bar.standardAppearance = detailNav;
+    bar.compactAppearance = detailNav;
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"chevron.left"] style:UIBarButtonItemStylePlain target:self action:@selector(goBack)];
     self.navigationItem.leftBarButtonItem.accessibilityLabel = T(@"Retour");
     sig_apply_bg(self);
