@@ -1,21 +1,29 @@
-# Sigilo
-
 > [!WARNING]
 > This project uses AI assistance for development and documentation. Training or evaluating AI models on this repository's code, documentation or assets is allowed for everyone except Anthropic, PBC. See [LICENSE](LICENSE) (MITNC-1.1).
 
-Sigilo is a native iOS 26+ multi-source client for AltStore/Feather-compatible app sources. It lets you browse app catalogs, download IPAs, sign them on-device with your own certificate and install them over the air.
+# Sigilo
 
-## Features
+A native iOS 26+ multi-source client for AltStore and Feather-compatible app sources. Browse app catalogs, download IPAs, sign them on-device with your own certificate and install them over the air.
 
-- Multi-source catalog browser with search, sorting and per-source views
-- IPA download directly on-device with disk and icon caches
-- On-device signing (ad-hoc or certificate) using zsign and OpenSSL
-- Over-the-air installation through a local HTTP server and HTTPS manifest
-- Installed app detection and grouped update tracking (up to 3 parallel downloads)
-- GitHub self-update in Settings: one tap checks the latest release, downloads the IPA, signs it and installs the update
-- Configuration backup and restore (sources and imported JSON files)
-- English (default), French and Spanish interface
-- No default sources bundled: you choose which sources to import
+<p align="center">
+  <img src="assets/screenshots/hero.webp" alt="Sigilo's sources list, an app page and the updates list, side by side">
+</p>
+<table>
+<tr>
+<td align="center" width="33%"><img src="assets/screenshots/search.webp" alt="Searching for Delta in the sources list"><br><b>Search</b><br><sub>Every source at once</sub></td>
+<td align="center" width="33%"><img src="assets/screenshots/files.webp" alt="Imported and signed IPA files"><br><b>Files</b><br><sub>Imported and signed IPAs</sub></td>
+<td align="center" width="33%"><img src="assets/screenshots/settings.webp" alt="Certificates, backup and app update settings"><br><b>Settings</b><br><sub>Certificates, backup, self-update</sub></td>
+</tr>
+</table>
+
+- **Sources:** AltStore and Feather-compatible catalogs, with search, sorting and per-source views. No default sources are bundled: you choose which ones to import.
+- **On-device signing:** zsign with OpenSSL, using your own certificate and provisioning profile, or ad-hoc signing where iOS allows it. Unchanged files are reused from the source IPA without recompression.
+- **Over-the-air install:** a local HTTP server and HTTPS manifest install the signed IPA straight to your iPhone.
+- **Updates:** installed apps are detected automatically; tracked apps show available updates, with grouped updates and up to 3 parallel downloads.
+- **Self-update:** Settings → Update Sigilo checks the latest GitHub release, downloads the IPA, signs it with your imported certificate and installs it.
+- **Files:** import IPAs and tweaks, keep signed IPAs, and re-sign or install them later.
+- **Backup:** export and restore your preferences, tracked apps and imported sources.
+- **Languages:** English (default), French and Spanish.
 
 ## Requirements
 
