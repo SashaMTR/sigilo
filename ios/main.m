@@ -103,6 +103,10 @@ static NSString *T(NSString *s) {
             @"Supprimer une source importée": @"Delete an imported source",
             @"Annuler": @"Cancel",
             @"Source": @"Source",
+            @"Nouveautés": @"What's New",
+            @"Catégorie": @"Category",
+            @"Taille": @"Size",
+            @"Captures d'écran": @"Screenshots",
             @"Aucune source importée à supprimer.": @"No imported source to delete.",
             @"Supprimer une source": @"Delete a source",
             @"Ajouter une source": @"Add a source",
@@ -280,6 +284,35 @@ static NSString *T(NSString *s) {
             @"%ld certificats importés.": @"%ld certificates imported.",
             @"Import multiple": @"Multiple import",
             @"Sélectionne autant de .p12 que de .mobileprovision (un couple par certificat).": @"Select as many .p12 as .mobileprovision files (one pair per certificate).",
+            @"%@ (%lu)": @"%@ (%lu)",
+            @"%lu mise(s) à jour disponible(s) dans tes applis suivies.": @"%lu update(s) available in your tracked apps.",
+            @"Cache icônes": @"Icon cache",
+            @"Cache sources": @"Source cache",
+            @"Certificat Sigilo": @"Sigilo certificate",
+            @"Certificat expiré : %@. Importe un nouveau .p12 et .mobileprovision dans Réglages.": @"Certificate expired: %@. Import a new .p12 and .mobileprovision in Settings.",
+            @"Copier le lien de téléchargement": @"Copy download link",
+            @"Date": @"Date",
+            @"Description": @"Description",
+            @"Expiration inconnue": @"Unknown expiry",
+            @"Expire dans %ld j (%@)": @"Expires in %ld d (%@)",
+            @"Expiré depuis %ld j": @"Expired %ld d ago",
+            @"Importés (IPA)": @"Imported (IPA)",
+            @"Le certificat « %@ » expire dans %@. Importe un nouveau .p12 + .mobileprovision.": @"Certificate \"%@\" expires in %@. Import a new .p12 + .mobileprovision.",
+            @"Lien copié": @"Link copied",
+            @"Restaure les préférences, applis suivies et sources. Les certificats doivent être réimportés manuellement.": @"Restores preferences, tracked apps and sources. Certificates must be imported again manually.",
+            @"Sigilo": @"Sigilo",
+            @"Signés": @"Signed",
+            @"Sources (config)": @"Sources (config)",
+            @"Supprimer tous les IPA importés ?": @"Delete all imported IPAs?",
+            @"Supprimer tous les IPA signés ?": @"Delete all signed IPAs?",
+            @"Taille des fichiers et caches": @"File and cache size",
+            @"Total : %@": @"Total: %@",
+            @"Touche un élément supprimable pour le vider. Certificats, Tweaks et configuration des sources ne sont jamais supprimés ici.": @"Tap an item you can delete to clear it. Certificates, tweaks and source configuration are never deleted here.",
+            @"Tweaks": @"Tweaks",
+            @"Vider": @"Clear",
+            @"Vider le cache des icônes ?": @"Clear the icon cache?",
+            @"Vider le cache des sources ?": @"Clear the source cache?",
+            @"toucher pour vider": @"tap to clear",
         };
         es = @{
             @"Téléchargement échoué": @"Error de descarga",
@@ -346,6 +379,10 @@ static NSString *T(NSString *s) {
             @"Supprimer une source importée": @"Eliminar una fuente importada",
             @"Annuler": @"Cancelar",
             @"Source": @"Fuente",
+            @"Nouveautés": @"Novedades",
+            @"Catégorie": @"Categoría",
+            @"Taille": @"Tamaño",
+            @"Captures d'écran": @"Capturas de pantalla",
             @"Aucune source importée à supprimer.": @"No hay fuentes importadas que eliminar.",
             @"Supprimer une source": @"Eliminar una fuente",
             @"Ajouter une source": @"Añadir una fuente",
@@ -523,12 +560,46 @@ static NSString *T(NSString *s) {
             @"%ld certificats importés.": @"%ld certificados importados.",
             @"Import multiple": @"Importación múltiple",
             @"Sélectionne autant de .p12 que de .mobileprovision (un couple par certificat).": @"Selecciona tantos .p12 como .mobileprovision (un par por certificado).",
+            @"%@ (%lu)": @"%@ (%lu)",
+            @"%lu mise(s) à jour disponible(s) dans tes applis suivies.": @"%lu actualización(es) disponible(s) en tus apps seguidas.",
+            @"Cache icônes": @"Caché de iconos",
+            @"Cache sources": @"Caché de fuentes",
+            @"Certificat Sigilo": @"Certificado Sigilo",
+            @"Certificat expiré : %@. Importe un nouveau .p12 et .mobileprovision dans Réglages.": @"Certificado expirado: %@. Importa un nuevo .p12 y .mobileprovision en Ajustes.",
+            @"Copier le lien de téléchargement": @"Copiar enlace de descarga",
+            @"Date": @"Fecha",
+            @"Description": @"Descripción",
+            @"Expiration inconnue": @"Expiración desconocida",
+            @"Expire dans %ld j (%@)": @"Expira en %ld d (%@)",
+            @"Expiré depuis %ld j": @"Expirado hace %ld d",
+            @"Importés (IPA)": @"Importados (IPA)",
+            @"Le certificat « %@ » expire dans %@. Importe un nouveau .p12 + .mobileprovision.": @"El certificado «%@» expira en %@. Importa un nuevo .p12 + .mobileprovision.",
+            @"Lien copié": @"Enlace copiado",
+            @"Restaure les préférences, applis suivies et sources. Les certificats doivent être réimportés manuellement.": @"Restaura las preferencias, apps seguidas y fuentes. Los certificados deben volver a importarse manualmente.",
+            @"Sigilo": @"Sigilo",
+            @"Signés": @"Firmados",
+            @"Sources (config)": @"Fuentes (config)",
+            @"Supprimer tous les IPA importés ?": @"¿Eliminar todos los IPA importados?",
+            @"Supprimer tous les IPA signés ?": @"¿Eliminar todos los IPA firmados?",
+            @"Taille des fichiers et caches": @"Tamaño de archivos y cachés",
+            @"Total : %@": @"Total: %@",
+            @"Touche un élément supprimable pour le vider. Certificats, Tweaks et configuration des sources ne sont jamais supprimés ici.": @"Toca un elemento eliminable para vaciarlo. Los certificados, tweaks y la configuración de fuentes nunca se eliminan aquí.",
+            @"Tweaks": @"Tweaks",
+            @"Vider": @"Vaciar",
+            @"Vider le cache des icônes ?": @"¿Vaciar la caché de iconos?",
+            @"Vider le cache des sources ?": @"¿Vaciar la caché de fuentes?",
+            @"toucher pour vider": @"tocar para vaciar",
         };
     });
     NSString *l = sig_lang();
     if ([l isEqualToString:@"fr"]) return s;
     NSDictionary *d = [l isEqualToString:@"es"] ? es : en;
     return d[s] ?: s;
+}
+
+static NSString *sig_keyval(NSString *k, NSString *v) {
+    NSString *sep = [sig_lang() isEqualToString:@"fr"] ? @" : " : @": ";
+    return [NSString stringWithFormat:@"%@%@%@", k, sep, v ?: @""];
 }
 
 
@@ -2745,17 +2816,17 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     meta.layoutMarginsRelativeArrangement = YES;
     meta.layer.cornerRadius = 16; meta.layer.cornerCurve = kCACornerCurveContinuous;
     NSMutableArray<NSString *> *rows = [NSMutableArray array];
-    if (a.version.length) [rows addObject:[NSString stringWithFormat:@"%@ : %@", T(@"Version"), a.version]];
+    if (a.version.length) [rows addObject:sig_keyval(T(@"Version"), a.version)];
     if (a.date) {
         NSDateFormatter *df = [[NSDateFormatter alloc] init];
         df.dateStyle = NSDateFormatterMediumStyle; df.timeStyle = NSDateFormatterNoStyle;
-        [rows addObject:[NSString stringWithFormat:@"%@ : %@", T(@"Date"), [df stringFromDate:a.date]]];
+        [rows addObject:sig_keyval(T(@"Date"), [df stringFromDate:a.date])];
     }
     NSString *sz = [self formatSize:a.sizeText];
-    if (sz.length) [rows addObject:[NSString stringWithFormat:@"%@ : %@", T(@"Taille"), sz]];
-    if (a.category.length) [rows addObject:[NSString stringWithFormat:@"%@ : %@", T(@"Catégorie"), a.category]];
-    if (a.sourceName.length) [rows addObject:[NSString stringWithFormat:@"%@ : %@", T(@"Source"), a.sourceName]];
-    if (a.bundleId.length) [rows addObject:[NSString stringWithFormat:@"%@ : %@", T(@"Bundle ID"), a.bundleId]];
+    if (sz.length) [rows addObject:sig_keyval(T(@"Taille"), sz)];
+    if (a.category.length) [rows addObject:sig_keyval(T(@"Catégorie"), a.category)];
+    if (a.sourceName.length) [rows addObject:sig_keyval(T(@"Source"), a.sourceName)];
+    if (a.bundleId.length) [rows addObject:sig_keyval(T(@"Bundle ID"), a.bundleId)];
     for (NSString *r in rows)
         [meta addArrangedSubview:[self label:r font:[UIFont systemFontOfSize:13 weight:UIFontWeightRegular] color:UIColor.secondaryLabelColor]];
     [stack addArrangedSubview:meta];
