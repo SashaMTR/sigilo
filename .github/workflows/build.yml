@@ -28,7 +28,7 @@ jobs:
           patch -d /tmp/zsign-pkg -p4 < tools/zsign-bundle-prov.patch
           curl -fsSL -o /tmp/openssl.zip https://github.com/krzyzanowskim/OpenSSL/releases/download/3.3.3001/OpenSSL.xcframework.zip
           unzip -q /tmp/openssl.zip -d /tmp/openssl
-          FW=$(find /tmp/openssl -path '*ios-arm64*/OpenSSL.framework' -type d | head -1)
+          FW=/tmp/openssl/OpenSSL.xcframework/ios-arm64/OpenSSL.framework
           test -d "$FW"
           mkdir -p "$HOME/.local/share/sigilo-sdk/repo" "$HOME/.local/share/sigilo-sdk/zsign"
           ln -s "$SDK" "$HOME/.local/share/sigilo-sdk/repo/iPhoneOS16.5.sdk"
