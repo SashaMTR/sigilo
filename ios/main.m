@@ -3112,6 +3112,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     self.search = [[SigSearchBar alloc] init];
     __weak SourcesViewController *weakSelf = self;
     self.search.onChange = ^(NSString *q) {
+        if ((weakSelf.query ?: @"").length == 0 && (q ?: @"").length > 0) weakSelf.installedSets = sig_installed_sets();
         weakSelf.query = q ?: @"";
         [weakSelf applyFilters];
     };
@@ -3295,6 +3296,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     [self.navigationController setNavigationBarHidden:YES animated:NO];
     self.installedSets = sig_installed_sets();
     [self layoutChrome];
+    self.search.field.text = self.query ?: @"";
     [self applyFilters];
 }
 
