@@ -1,0 +1,51 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm patch curl unzip
+
+      - name: Fetch iPhoneOS SDK, zsign and OpenSSL
+        run: |
+          git clone --depth 1 https://github.com/theos/sdks /tmp/sdks
+          SDK=/tmp/sdks/iPhoneOS16.5.sdk
+          git clone --depth 1 https://github.com/khcrysalis/Zsign-Package /tmp/zsign-pkg
+          patch -d /tmp/zsign-pkg -p4 < tools/zsign-bundle-prov.patch
+          curl -fsSL -o /tmp/openssl.zip https://github.com/krzyzanowskim/OpenSSL/releases/download/3.3.3001/OpenSSL.xcframework.zip
+          unzip -q /tmp/openssl.zip -d /tmp/openssl
+          FW=$(find /tmp/openssl -path '*ios-arm64*/OpenSSL.framework' -type d | head -1)
+          test -d "$FW"
+          mkdir -p "$HOME/.local/share/sigilo-sdk/repo" "$HOME/.local/share/sigilo-sdk/zsign"
+          ln -s "$SDK" "$HOME/.local/share/sigilo-sdk/repo/iPhoneOS16.5.sdk"
+          ln -s /tmp/zsign-pkg "$HOME/.local/share/sigilo-sdk/zsign/zsign-pkg"
+          ln -s "$FW" "$HOME/.local/share/sigilo-sdk/zsign/OpenSSL.framework"
+
+      - name: Build IPA
+        run: tools/build_ios.sh
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: continuous
+          name: Sigilo continuous build
+          prerelease: true
+          files: build/sigilo.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sigilo-ipa
+          path: build/sigilo.ipa

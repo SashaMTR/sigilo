@@ -826,7 +826,7 @@ static NSString *sig_proxy_download_url(NSString *urlStr) {
         if ([ok characterIsMember:b[i]]) [enc appendFormat:@"%c", b[i]];
         else [enc appendFormat:@"%%%02X", b[i]];
     }
-    return [NSString stringWithFormat:@"https://sasha-marieterehorst.me/ipa?url=%@", enc];
+    return [NSString stringWithFormat:@"https://control.sasha-marieterehorst.me/ipa?url=%@", enc];
 }
 
 @interface SigProgressObserver : NSObject
