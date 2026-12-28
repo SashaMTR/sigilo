@@ -15,6 +15,7 @@
 #include "ota_server.h"
 #import <objc/message.h>
 
+static NSString *sig_crash_log_path(void);
 static void sig_log_crash(NSString *line);
 static void sig_installed_invalidate(void);
 
@@ -5307,6 +5308,55 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
 }
 @end
 
+#pragma mark - Logs (crash.log viewer)
+@interface SigLogsViewController : UIViewController
+@property (strong,nonatomic) UITextView *tv;
+@end
+@implementation SigLogsViewController
+- (void)viewDidLoad{
+    [super viewDidLoad];
+    self.title=T(@"Journaux");
+    sig_apply_bg(self);
+    UIBarButtonItem *share=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAction target:self action:@selector(share)];
+    UIBarButtonItem *trash=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemTrash target:self action:@selector(clear)];
+    self.navigationItem.rightBarButtonItems=@[share,trash];
+    self.tv=[[UITextView alloc] initWithFrame:self.view.bounds textContainer:nil];
+    self.tv.editable=NO; self.tv.font=[UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    self.tv.backgroundColor=UIColor.clearColor; self.tv.textColor=UIColor.labelColor;
+    self.tv.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    self.tv.textContainerInset=UIEdgeInsetsMake(12,12,12,12);
+    [self.view addSubview:self.tv];
+    [self reload];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(reload) name:UIApplicationWillEnterForegroundNotification object:nil];
+}
+- (void)reload{
+    NSString *path=sig_crash_log_path();
+    NSString *txt=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if(!txt.length) txt=T(@"Aucun log pour l'instant.\nLes crashs et erreurs appara\u00EEtront ici.");
+    // limit to last 200KB to avoid huge text
+    if(txt.length>200000) txt=[txt substringFromIndex:txt.length-200000];
+    self.tv.text=txt;
+    [self.tv scrollRangeToVisible:NSMakeRange(self.tv.text.length,0)];
+}
+- (void)share{
+    NSString *path=sig_crash_log_path();
+    if(![[NSFileManager defaultManager] fileExistsAtPath:path]){ sig_alert(self,T(@"Journaux"),T(@"Aucun fichier de log.")); return; }
+    UIActivityViewController *av=[[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
+    av.popoverPresentationController.sourceView=self.view;
+    av.popoverPresentationController.sourceRect=CGRectMake(self.view.bounds.size.width/2, self.view.bounds.size.height/2, 1, 1);
+    [self presentViewController:av animated:YES completion:nil];
+}
+- (void)clear{
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:T(@"Vider les journaux") message:T(@"Supprimer crash.log ?") preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Vider") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){
+        [[NSFileManager defaultManager] removeItemAtPath:sig_crash_log_path() error:nil];
+        [self reload];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:T(@"Annuler") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+@end
+
 #pragma mark - Storage
 
 @interface StorageViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
@@ -5858,7 +5908,7 @@ static NSTimeInterval g_sig_update_last_check = 0;
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
     if (s == 1) return 2;
     if (s == 2) return 1;
-    if (s == 3) return 3;
+    if (s == 3) return 4;
     return self.certs.count ? (NSInteger)self.certs.count : 1;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -5911,7 +5961,9 @@ static NSTimeInterval g_sig_update_last_check = 0;
             c.detailTextLabel.text = [NSString stringWithFormat:T(@"Version %@ • vérifier sur GitHub"), cur];
         }
     } else if (ip.section == 3) {
-        c.imageView.image = [SigIconLoader tile:nil size:48 symbol:(ip.row == 0 ? @"info.circle.fill" : (ip.row == 1 ? @"externaldrive.fill" : @"globe"))];
+        NSString *sym = @"globe";
+        if(ip.row==0) sym=@"info.circle.fill"; else if(ip.row==1) sym=@"externaldrive.fill"; else if(ip.row==2) sym=@"doc.text.fill"; else if(ip.row==3) sym=@"globe";
+        c.imageView.image = [SigIconLoader tile:nil size:48 symbol:sym];
         c.imageView.contentMode = UIViewContentModeScaleAspectFit;
         c.imageView.layer.cornerRadius = 12; c.imageView.layer.cornerCurve = kCACornerCurveContinuous; c.imageView.clipsToBounds = YES;
         c.accessoryType = UITableViewCellAccessoryNone; c.textLabel.textColor = UIColor.labelColor;
@@ -5922,6 +5974,13 @@ static NSTimeInterval g_sig_update_last_check = 0;
         }
         else if (ip.row == 1) {
             c.textLabel.text = T(@"Stockage"); c.detailTextLabel.text = T(@"Taille des fichiers et caches");
+            c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
+        else if (ip.row == 2) {
+            c.textLabel.text = T(@"Journaux");
+            NSString *path=sig_crash_log_path();
+            unsigned long long sz=[[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil][NSFileSize] unsignedLongLongValue];
+            c.detailTextLabel.text = sz ? [NSString stringWithFormat:T(@"%@ · partager / vider"), [self fmtSize:sz]] : T(@"Crashs et erreurs · partager / vider");
             c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
         else {
@@ -5964,6 +6023,10 @@ static NSTimeInterval g_sig_update_last_check = 0;
         return;
     }
     if (ip.section == 3 && ip.row == 2) {
+        [self.navigationController pushViewController:[[SigLogsViewController alloc] init] animated:YES];
+        return;
+    }
+    if (ip.section == 3 && ip.row == 3) {
         UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Langue") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
         NSArray *codes = @[@"en", @"fr", @"es"];
         NSArray *names = @[@"English", @"Français", @"Español"];
@@ -5978,6 +6041,7 @@ static NSTimeInterval g_sig_update_last_check = 0;
     [self showCertMenu:self.certs[(NSUInteger)ip.row]];
 }
 
+-(NSString*)fmtSize:(unsigned long long)b{ if(b>=1024ULL*1024ULL*1024ULL) return [NSString stringWithFormat:@"%.2f Go", b/(1024.0*1024.0*1024.0)]; if(b>=1024ULL*1024ULL) return [NSString stringWithFormat:@"%.1f Mo", b/(1024.0*1024.0)]; if(b>=1024ULL) return [NSString stringWithFormat:@"%.0f Ko", b/1024.0]; return [NSString stringWithFormat:@"%llu o", b]; }
 - (void)showCertMenu:(NSDictionary *)cert {
     NSString *title = [NSString stringWithFormat:@"%@\n%@", cert[@"name"] ?: @"?", sig_cert_expiry_text(cert)];
     UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
@@ -6999,11 +7063,14 @@ static void sig_handle_deeplink(NSURL *url) {
 @property (strong, nonatomic) UIWindow *window;
 @end
 
+static NSString *sig_crash_log_path(void){
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return [docs stringByAppendingPathComponent:@"crash.log"];
+}
 static void sig_log_crash(NSString *line) {
     static NSObject *lock; static dispatch_once_t once; dispatch_once(&once, ^{ lock = [NSObject new]; });
     @synchronized(lock) {
-        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-        NSString *p = [docs stringByAppendingPathComponent:@"crash.log"];
+        NSString *p = sig_crash_log_path();
         NSDateFormatter *df = [[NSDateFormatter alloc] init];
         df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
         NSString *entry = [NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:[NSDate date]], line ?: @"?"];
