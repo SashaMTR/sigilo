@@ -6761,55 +6761,17 @@ static void sig_round_icon(UIImageView *iv, NSString *url, CGFloat size) {
 @implementation SigTabBarController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    // App Store style flat tabbar: always opaque, 76px, top line, no capsule
-    self.tabBar.translucent = NO;
-    // neutralize iOS26 Liquid Glass: force opaque appearance
-    UITabBarAppearance *ap=[[UITabBarAppearance alloc] init];
-    [ap configureWithOpaqueBackground];
-    ap.backgroundColor = [sig_bg_color() colorWithAlphaComponent:0.88];
-    ap.shadowColor = sig_separator_color();
-    // blur effect behind: we keep opaque but add UIVisualEffectView manually if needed
-    ap.stackedLayoutAppearance.normal.iconColor = UIColor.secondaryLabelColor;
-    ap.stackedLayoutAppearance.normal.titleTextAttributes = @{NSFontAttributeName:[UIFont systemFontOfSize:10 weight:UIFontWeightMedium], NSForegroundColorAttributeName: UIColor.secondaryLabelColor};
-    ap.stackedLayoutAppearance.selected.iconColor = sig_accent_color();
-    ap.stackedLayoutAppearance.selected.titleTextAttributes = @{NSFontAttributeName:[UIFont systemFontOfSize:10 weight:UIFontWeightBold], NSForegroundColorAttributeName: sig_accent_color()};
-    self.tabBar.standardAppearance = ap;
-    self.tabBar.scrollEdgeAppearance = ap;
     self.tabBar.tintColor = sig_accent_color();
-    self.tabBar.backgroundColor = sig_tabbar_bg_color();
-    // custom height via frame adjustment in viewDidLayoutSubviews
-}
-- (void)viewDidLayoutSubviews{
-    [super viewDidLayoutSubviews];
-    CGFloat h=76.0;
-    CGRect f=self.tabBar.frame;
-    CGFloat bottom=self.view.bounds.size.height;
-    if(f.size.height != h){
-        f.origin.y = bottom - h;
-        f.size.height = h;
-        self.tabBar.frame = f;
-    }
-    // ensure top border
-    for(UIView *v in self.tabBar.subviews){
-        // find background/effect view and make sure it fills whole width (no capsule inset)
-        if([NSStringFromClass(v.class) containsString:@"Background"]){
-            v.frame = self.tabBar.bounds;
-            v.layer.cornerRadius=0;
-        }
-    }
 }
 - (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item{
     if(sig_reduceMotion()) return;
-    // find view for item and animate press 0.92
     UIView *target=nil;
     for(UIView *v in tabBar.subviews){
         if([v isKindOfClass:NSClassFromString(@"UITabBarButton")]){
-            // heuristic: check label text == item.title
             for(UIView *s in v.subviews){
-                if([s isKindOfClass:UILabel.class] && [((UILabel*)s).text isEqualToString:item.title]){
-                    target=v; break;
-                }
+                if([s isKindOfClass:UILabel.class] && [((UILabel*)s).text isEqualToString:item.title]){ target=v; break; }
             }
+            if(target) break;
         }
     }
     if(target){
