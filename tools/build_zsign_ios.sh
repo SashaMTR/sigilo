@@ -22,5 +22,6 @@ for f in $SRCS; do
     $CXX -c "$ZS/$f" -o "$out"
 done
 ar rcs "$OUT/libzsign.a" "$OBJ"/*.o
+(llvm-ranlib "$OUT/libzsign.a" 2>/dev/null || ranlib "$OUT/libzsign.a") || true
 rm -rf "$OBJ" "$INC"
 ls -la "$OUT/libzsign.a"
