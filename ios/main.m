@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 #import <Foundation/Foundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <Security/Security.h>
@@ -910,10 +911,24 @@ static void sig_alert(UIViewController *vc, NSString *title, NSString *msg) {
 
 #pragma mark - Theme Liquid Glass (iOS 27)
 
+static UIColor *sig_accent_color(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:0.392 green:0.710 blue:0.937 alpha:1];
+        return [UIColor colorWithRed:0.200 green:0.565 blue:0.925 alpha:1];
+    }];
+}
+static UIColor *sig_bg_color(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:0.090 green:0.129 blue:0.169 alpha:1];
+        return [UIColor colorWithRed:0.941 green:0.957 blue:0.973 alpha:1];
+    }];
+}
 static UIColor *sig_card_color(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
         if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
-            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.075];
+            return [UIColor colorWithRed:0.129 green:0.176 blue:0.231 alpha:1];
         return UIColor.whiteColor;
     }];
 }
@@ -921,16 +936,16 @@ static UIColor *sig_card_color(void) {
 static UIColor *sig_field_color(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
         if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
-            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.09];
-        return [UIColor colorWithRed:0.906 green:0.906 blue:0.925 alpha:1];
+            return [UIColor colorWithRed:0.165 green:0.212 blue:0.267 alpha:1];
+        return [UIColor colorWithRed:0.933 green:0.949 blue:0.965 alpha:1];
     }];
 }
 
 static UIColor *sig_stroke_color(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
         if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
-            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.14];
-        return [UIColor colorWithRed:0 green:0 blue:0 alpha:0.07];
+            return [UIColor colorWithRed:0.169 green:0.224 blue:0.282 alpha:1];
+        return [UIColor colorWithRed:0.894 green:0.918 blue:0.941 alpha:1];
     }];
 }
 
@@ -939,15 +954,15 @@ static UIColor *sig_stroke_color(void) {
 static UIColor *sig_page_card_color(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
         if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
-            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.075];
+            return [UIColor colorWithRed:0.129 green:0.176 blue:0.231 alpha:1];
         return UIColor.whiteColor;
     }];
 }
 static UIColor *sig_chip_bg_color(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
         if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
-            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.09];
-        return UIColor.whiteColor;
+            return [UIColor colorWithRed:0.165 green:0.212 blue:0.267 alpha:1];
+        return [UIColor colorWithRed:0.933 green:0.949 blue:0.965 alpha:1];
     }];
 }
 static UIColor *sig_chip_text_color(void) {
@@ -974,15 +989,15 @@ static UIColor *sig_pill_text_color(void) {
 static UIColor *sig_tabbar_bg_color(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
         if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
-            return [UIColor colorWithRed:0.067 green:0.075 blue:0.094 alpha:0.98];
-        return [UIColor colorWithRed:0.976 green:0.976 blue:0.976 alpha:0.98];
+            return [UIColor colorWithRed:0.090 green:0.129 blue:0.169 alpha:1];
+        return [UIColor colorWithRed:0.941 green:0.957 blue:0.973 alpha:1];
     }];
 }
 static UIColor *sig_separator_color(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
         if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
-            return [UIColor colorWithRed:1 green:1 blue:1 alpha:0.12];
-        return [UIColor colorWithRed:0 green:0 blue:0 alpha:0.12];
+            return [UIColor colorWithRed:0.169 green:0.224 blue:0.282 alpha:1];
+        return [UIColor colorWithRed:0.894 green:0.918 blue:0.941 alpha:1];
     }];
 }
 
@@ -1070,10 +1085,7 @@ static UIColor *sig_separator_color(void) {
 @end
 
 static void sig_apply_bg(UIViewController *vc) {
-    vc.view.backgroundColor = UIColor.clearColor;
-    SigBackgroundView *bg = [[SigBackgroundView alloc] initWithFrame:vc.view.bounds];
-    bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [vc.view insertSubview:bg atIndex:0];
+    vc.view.backgroundColor = sig_bg_color();
 }
 
 @interface SigGlassView : UIVisualEffectView
@@ -1133,7 +1145,7 @@ static void sig_apply_bg(UIViewController *vc) {
         self.field.backgroundColor = UIColor.clearColor;
         self.field.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
         self.field.textColor = UIColor.labelColor;
-        self.field.tintColor = UIColor.systemBlueColor;
+        self.field.tintColor = sig_accent_color();
         self.field.clearButtonMode = UITextFieldViewModeNever;
         self.field.autocorrectionType = UITextAutocorrectionTypeNo;
         self.field.autocapitalizationType = UITextAutocapitalizationTypeNone;
@@ -1168,9 +1180,9 @@ static void sig_apply_bg(UIViewController *vc) {
     BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     self.backgroundColor = sig_field_color();
     BOOL editing = self.field.isFirstResponder;
-    self.icon.tintColor = editing ? UIColor.systemBlueColor : UIColor.secondaryLabelColor;
+    self.icon.tintColor = editing ? sig_accent_color() : UIColor.secondaryLabelColor;
     self.layer.borderWidth = editing ? 1.2 : 0.6;
-    self.layer.borderColor = editing ? [UIColor.systemBlueColor colorWithAlphaComponent:0.75].CGColor
+    self.layer.borderColor = editing ? [sig_accent_color() colorWithAlphaComponent:0.75].CGColor
                                      : (dark ? [UIColor colorWithWhite:1 alpha:0.12] : [UIColor colorWithWhite:0 alpha:0.06]).CGColor;
 }
 
@@ -2808,7 +2820,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     install.translatesAutoresizingMaskIntoConstraints = NO;
     [install setTitle:T(@"Installer") forState:UIControlStateNormal];
     install.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
-    install.backgroundColor = UIColor.systemBlueColor;
+    install.backgroundColor = sig_accent_color();
     install.tintColor = UIColor.whiteColor;
     install.layer.cornerRadius = 14; install.layer.cornerCurve = kCACornerCurveContinuous;
     [install.heightAnchor constraintEqualToConstant:48].active = YES;
@@ -2935,7 +2947,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(loadSources) name:@"sigilo_sources_changed" object:nil];
     sig_apply_bg(self);
     self.titleLabel = [[UILabel alloc] init];
-    self.titleLabel.text = @"Sigilo";
+    self.titleLabel.text = T(@"Apps");
     self.titleLabel.font = [UIFont systemFontOfSize:34 weight:UIFontWeightHeavy];
     self.titleLabel.textColor = UIColor.labelColor;
     [self.view addSubview:self.titleLabel];
@@ -2982,7 +2994,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     self.sortBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.sortBtn setTitle:T(@"Tri") forState:UIControlStateNormal];
     self.sortBtn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
-    [self.sortBtn setTitleColor:UIColor.systemBlueColor forState:UIControlStateNormal];
+    [self.sortBtn setTitleColor:sig_accent_color() forState:UIControlStateNormal];
     self.sortBtn.showsMenuAsPrimaryAction = YES;
     self.sortBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentRight;
     [self.view addSubview:self.sortBtn];
@@ -3077,7 +3089,7 @@ static NSString *sig_catalog_name_for_stem(NSString *stem, NSString *ident) {
     if (title.length > 24) title = [[title substringToIndex:23] stringByAppendingString:@"…"];
     [self.sourceBtn setTitle:[title stringByAppendingString:@"  ▾"] forState:UIControlStateNormal];
     [self.sourceBtn setTitleColor:(name.length ? UIColor.whiteColor : sig_chip_text_color()) forState:UIControlStateNormal];
-    self.sourceBtn.backgroundColor = name.length ? UIColor.systemBlueColor : sig_chip_bg_color();
+    self.sourceBtn.backgroundColor = name.length ? sig_accent_color() : sig_chip_bg_color();
 }
 
 - (void)rebuildMenus {
@@ -4096,7 +4108,7 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
     UIContextualAction *share = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:T(@"Partager") handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
         [self sharePath:path]; done(YES);
     }];
-    share.backgroundColor = UIColor.systemBlueColor;
+    share.backgroundColor = sig_accent_color();
     if (ip.section == 0 || ip.section == 1) {
         UIContextualAction *opts = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:(ip.section == 1 ? T(@"Re-signer") : T(@"Options")) handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
             [self presentSignFlow:path]; done(YES);
@@ -4349,7 +4361,7 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
         UIButtonConfiguration *bc = [UIButtonConfiguration filledButtonConfiguration];
         bc.title = [NSString stringWithFormat:T(@"Mettre à jour tout (%lu)"), (unsigned long)eligible];
         bc.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-        bc.baseBackgroundColor = UIColor.systemBlueColor;
+        bc.baseBackgroundColor = sig_accent_color();
         bc.baseForegroundColor = UIColor.whiteColor;
         bc.contentInsets = NSDirectionalEdgeInsetsMake(8, 14, 8, 14);
         bc.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attr) {
@@ -4700,12 +4712,12 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
             c.subLabel.textColor = UIColor.systemOrangeColor;
         } else {
             c.subLabel.text = [NSString stringWithFormat:T(@"%@ → %@ • %@"), it.installedVersion.length ? it.installedVersion : @"?", sig_cand_ver(it.app), it.app.sourceName];
-            c.subLabel.textColor = UIColor.systemBlueColor;
+            c.subLabel.textColor = sig_accent_color();
         }
         UIButtonConfiguration *bc = [UIButtonConfiguration filledButtonConfiguration];
         bc.title = alt ? T(@"Alternative") : T(@"Mettre à jour");
         bc.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-        bc.baseBackgroundColor = alt ? UIColor.systemOrangeColor : UIColor.systemBlueColor;
+        bc.baseBackgroundColor = alt ? UIColor.systemOrangeColor : sig_accent_color();
         bc.baseForegroundColor = UIColor.whiteColor;
         bc.contentInsets = NSDirectionalEdgeInsetsMake(7, 13, 7, 13);
         bc.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attr) {
@@ -5856,6 +5868,361 @@ static NSTimeInterval g_sig_update_last_check = 0;
 
 #pragma mark - Floating glass tab bar
 
+@interface SourcesViewController (SigDesignOpen)
+- (void)downloadApp:(SigApp *)a;
+@end
+
+static void sig_open_app_detail(UIViewController *from, SigApp *a) {
+    SigAppDetailViewController *d = [[SigAppDetailViewController alloc] init];
+    d.app = a;
+    __weak UIViewController *wf = from;
+    d.onInstall = ^(SigApp *app) {
+        UIViewController *vc = wf; if (!vc) return;
+        UITabBarController *tb = vc.tabBarController;
+        if (!tb || tb.viewControllers.count < 2) return;
+        tb.selectedIndex = 1;
+        UINavigationController *nav = (UINavigationController *)tb.viewControllers[1];
+        SourcesViewController *s = (SourcesViewController *)nav.viewControllers.firstObject;
+        [s.navigationController popToRootViewControllerAnimated:NO];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [s downloadApp:app]; });
+    };
+    [from.navigationController pushViewController:d animated:YES];
+}
+
+static UIColor *sig_card_line(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:0.169 green:0.224 blue:0.282 alpha:1];
+        return [UIColor colorWithRed:0.894 green:0.918 blue:0.941 alpha:1];
+    }];
+}
+
+static UIView *sig_card_box(void) {
+    UIView *v = [[UIView alloc] init];
+    v.backgroundColor = sig_card_color();
+    v.layer.cornerRadius = 18;
+    v.layer.cornerCurve = kCACornerCurveContinuous;
+    v.layer.borderWidth = 0.7;
+    v.layer.borderColor = sig_card_line().CGColor;
+    v.translatesAutoresizingMaskIntoConstraints = NO;
+    return v;
+}
+
+static void sig_round_icon(UIImageView *iv, NSString *url, CGFloat size) {
+    iv.translatesAutoresizingMaskIntoConstraints = NO;
+    iv.layer.cornerRadius = size * 0.24;
+    iv.layer.cornerCurve = kCACornerCurveContinuous;
+    iv.clipsToBounds = YES;
+    iv.backgroundColor = sig_chip_bg_color();
+    iv.contentMode = UIViewContentModeScaleAspectFill;
+    [NSLayoutConstraint activateConstraints:@[[iv.widthAnchor constraintEqualToConstant:size], [iv.heightAnchor constraintEqualToConstant:size]]];
+    iv.image = [SigIconLoader tile:nil size:size symbol:@"app.fill"];
+    UIImage *hit = url.length ? [SigIconLoader cached:url] : nil;
+    if (hit) iv.image = hit;
+    else if (url.length) [SigIconLoader load:url completion:^(UIImage *img) { if (img) iv.image = img; }];
+}
+
+@interface SigAppTile : UIControl
+@property (nonatomic, strong) SigApp *app;
+@end
+@implementation SigAppTile
+- (instancetype)initWithApp:(SigApp *)a {
+    self = [super init];
+    if (!self) return nil;
+    self.app = a;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+    UIImageView *iv = [[UIImageView alloc] init];
+    sig_round_icon(iv, a.iconURL, 62);
+    UILabel *n = [[UILabel alloc] init];
+    n.text = a.name; n.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold]; n.textColor = UIColor.labelColor;
+    n.textAlignment = NSTextAlignmentCenter; n.lineBreakMode = NSLineBreakByTruncatingTail;
+    UILabel *s = [[UILabel alloc] init];
+    s.text = a.version.length ? [@"v" stringByAppendingString:a.version] : (a.category ?: @"");
+    s.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium]; s.textColor = UIColor.secondaryLabelColor; s.textAlignment = NSTextAlignmentCenter;
+    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[iv, n, s]];
+    st.axis = UILayoutConstraintAxisVertical; st.alignment = UIStackViewAlignmentCenter; st.spacing = 5;
+    st.translatesAutoresizingMaskIntoConstraints = NO; st.userInteractionEnabled = NO;
+    [self addSubview:st];
+    [NSLayoutConstraint activateConstraints:@[
+        [st.topAnchor constraintEqualToAnchor:self.topAnchor constant:10], [st.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-8],
+        [st.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:4], [st.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-4],
+        [self.widthAnchor constraintEqualToConstant:92],
+    ]];
+    return self;
+}
+@end
+
+@interface SigDiscoverViewController : UIViewController
+@property (nonatomic, strong) UIScrollView *scroll;
+@property (nonatomic, strong) UIStackView *stack;
+@end
+@implementation SigDiscoverViewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    sig_apply_bg(self);
+    self.scroll = [[UIScrollView alloc] init];
+    self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    self.scroll.alwaysBounceVertical = YES;
+    [self.view addSubview:self.scroll];
+    self.stack = [[UIStackView alloc] init];
+    self.stack.axis = UILayoutConstraintAxisVertical; self.stack.spacing = 18;
+    self.stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.scroll addSubview:self.stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [self.scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor], [self.scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [self.stack.topAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.topAnchor constant:8],
+        [self.stack.bottomAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.bottomAnchor constant:-110],
+        [self.stack.leadingAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.leadingAnchor constant:16],
+        [self.stack.trailingAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.trailingAnchor constant:-16],
+    ]];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(reload) name:kSigCatalogChanged object:nil];
+}
+- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self reload]; }
+- (void)reload {
+    for (UIView *v in self.stack.arrangedSubviews) { [self.stack removeArrangedSubview:v]; [v removeFromSuperview]; }
+    NSArray<SigApp *> *all = [sig_catalog_shared() copy];
+    // Header
+    UILabel *title = [[UILabel alloc] init];
+    title.text = T(@"Découvrir"); title.font = [UIFont systemFontOfSize:34 weight:UIFontWeightHeavy]; title.textColor = UIColor.labelColor;
+    NSDateFormatter *df = [[NSDateFormatter alloc] init]; df.locale = [NSLocale localeWithLocaleIdentifier:@"fr_FR"];
+    df.dateFormat = @"EEEE d MMMM";
+    UILabel *sub = [[UILabel alloc] init];
+    sub.text = [[df stringFromDate:[NSDate date]] uppercaseString];
+    sub.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium]; sub.textColor = UIColor.secondaryLabelColor;
+    UIStackView *hdr = [[UIStackView alloc] initWithArrangedSubviews:@[title, sub]];
+    hdr.axis = UILayoutConstraintAxisVertical; hdr.spacing = 2;
+    [self.stack addArrangedSubview:hdr];
+    // Updates banner
+    UIControl *upd = [[UIControl alloc] init];
+    upd.backgroundColor = [sig_accent_color() colorWithAlphaComponent:0.14];
+    upd.layer.cornerRadius = 16; upd.layer.cornerCurve = kCACornerCurveContinuous; upd.translatesAutoresizingMaskIntoConstraints = NO;
+    UILabel *ul = [[UILabel alloc] init];
+    ul.text = T(@"Mises à jour"); ul.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold]; ul.textColor = sig_accent_color();
+    UILabel *us = [[UILabel alloc] init];
+    us.text = T(@"Voir les applications à mettre à jour"); us.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium]; us.textColor = UIColor.secondaryLabelColor;
+    UIStackView *ust = [[UIStackView alloc] initWithArrangedSubviews:@[ul, us]];
+    ust.axis = UILayoutConstraintAxisVertical; ust.spacing = 1; ust.userInteractionEnabled = NO; ust.translatesAutoresizingMaskIntoConstraints = NO;
+    [upd addSubview:ust];
+    [NSLayoutConstraint activateConstraints:@[[ust.topAnchor constraintEqualToAnchor:upd.topAnchor constant:12], [ust.bottomAnchor constraintEqualToAnchor:upd.bottomAnchor constant:-12], [ust.leadingAnchor constraintEqualToAnchor:upd.leadingAnchor constant:16], [ust.trailingAnchor constraintEqualToAnchor:upd.trailingAnchor constant:-16]]];
+    [upd addTarget:self action:@selector(openUpdates) forControlEvents:UIControlEventTouchUpInside];
+    [self.stack addArrangedSubview:upd];
+    if (!all.count) {
+        UIView *card = sig_card_box();
+        UILabel *l = [[UILabel alloc] init]; l.translatesAutoresizingMaskIntoConstraints = NO;
+        l.text = T(@"Ajoute une source dans Apps pour voir le catalogue ici."); l.numberOfLines = 0; l.textAlignment = NSTextAlignmentCenter;
+        l.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium]; l.textColor = UIColor.secondaryLabelColor;
+        [card addSubview:l];
+        [NSLayoutConstraint activateConstraints:@[[l.topAnchor constraintEqualToAnchor:card.topAnchor constant:28], [l.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-28], [l.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16], [l.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16]]];
+        [self.stack addArrangedSubview:card];
+        return;
+    }
+    SigApp *feat = all.firstObject;
+    // Featured card
+    UIControl *fc = [[UIControl alloc] init];
+    fc.translatesAutoresizingMaskIntoConstraints = NO; fc.layer.cornerRadius = 22; fc.layer.cornerCurve = kCACornerCurveContinuous;
+    fc.clipsToBounds = YES; fc.backgroundColor = sig_accent_color();
+    CAGradientLayer *gl = [CAGradientLayer layer]; gl.frame = CGRectMake(0,0,400,210);
+    gl.colors = @[(id)[UIColor colorWithRed:0.20 green:0.565 blue:0.925 alpha:1].CGColor, (id)[UIColor colorWithRed:0.09 green:0.36 blue:0.72 alpha:1].CGColor];
+    gl.startPoint = CGPointMake(0,0); gl.endPoint = CGPointMake(1,1);
+    [fc.layer addSublayer:gl];
+    UILabel *kick = [[UILabel alloc] init]; kick.translatesAutoresizingMaskIntoConstraints = NO;
+    kick.text = T(@"À LA UNE"); kick.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightBold]; kick.textColor = [UIColor colorWithWhite:1 alpha:0.8];
+    UILabel *fn = [[UILabel alloc] init]; fn.translatesAutoresizingMaskIntoConstraints = NO; fn.text = feat.name;
+    fn.font = [UIFont systemFontOfSize:27 weight:UIFontWeightHeavy]; fn.textColor = UIColor.whiteColor; fn.numberOfLines = 2;
+    UILabel *fd = [[UILabel alloc] init]; fd.translatesAutoresizingMaskIntoConstraints = NO;
+    fd.text = feat.developer.length ? feat.developer : (feat.sourceName ?: @""); fd.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium]; fd.textColor = [UIColor colorWithWhite:1 alpha:0.85];
+    UILabel *fn2 = [[UILabel alloc] init]; fn2.translatesAutoresizingMaskIntoConstraints = NO;
+    fn2.text = T(@"Ouvrir la fiche  ›"); fn2.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold]; fn2.textColor = UIColor.whiteColor;
+    for (UIView *v in @[kick, fn, fd, fn2]) { v.userInteractionEnabled = NO; [fc addSubview:v]; }
+    [NSLayoutConstraint activateConstraints:@[
+        [fc.heightAnchor constraintEqualToConstant:210],
+        [kick.topAnchor constraintEqualToAnchor:fc.topAnchor constant:18], [kick.leadingAnchor constraintEqualToAnchor:fc.leadingAnchor constant:18],
+        [fn.leadingAnchor constraintEqualToAnchor:fc.leadingAnchor constant:18], [fn.trailingAnchor constraintEqualToAnchor:fc.trailingAnchor constant:-18], [fn.bottomAnchor constraintEqualToAnchor:fd.topAnchor constant:-4],
+        [fd.leadingAnchor constraintEqualToAnchor:fc.leadingAnchor constant:18], [fd.trailingAnchor constraintEqualToAnchor:fc.trailingAnchor constant:-18], [fd.bottomAnchor constraintEqualToAnchor:fc.bottomAnchor constant:-42],
+        [fn2.leadingAnchor constraintEqualToAnchor:fc.leadingAnchor constant:18], [fn2.bottomAnchor constraintEqualToAnchor:fc.bottomAnchor constant:-14],
+    ]];
+    __weak SigApp *wfeat = feat;
+    __weak typeof(self) ws = self;
+    // tap via gesture on fc
+    UITapGestureRecognizer *tg = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(featureTapped:)];
+    [fc addGestureRecognizer:tg];
+    objc_setAssociatedObject(fc, "app", feat, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    (void)wfeat; (void)ws;
+    [self.stack addArrangedSubview:fc];
+    // Horizontal new apps
+    UILabel *st = [[UILabel alloc] init]; st.text = T(@"Nouveautés"); st.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold]; st.textColor = UIColor.labelColor;
+    [self.stack addArrangedSubview:st];
+    UIScrollView *hs = [[UIScrollView alloc] init]; hs.showsHorizontalScrollIndicator = NO; hs.translatesAutoresizingMaskIntoConstraints = NO;
+    UIStackView *hstack = [[UIStackView alloc] init]; hstack.axis = UILayoutConstraintAxisHorizontal; hstack.spacing = 6; hstack.translatesAutoresizingMaskIntoConstraints = NO;
+    [hs addSubview:hstack];
+    [NSLayoutConstraint activateConstraints:@[
+        [hs.heightAnchor constraintEqualToConstant:112],
+        [hstack.topAnchor constraintEqualToAnchor:hs.contentLayoutGuide.topAnchor], [hstack.bottomAnchor constraintEqualToAnchor:hs.contentLayoutGuide.bottomAnchor],
+        [hstack.leadingAnchor constraintEqualToAnchor:hs.contentLayoutGuide.leadingAnchor], [hstack.trailingAnchor constraintEqualToAnchor:hs.contentLayoutGuide.trailingAnchor],
+        [hstack.heightAnchor constraintEqualToAnchor:hs.frameLayoutGuide.heightAnchor],
+    ]];
+    NSUInteger n = MIN(all.count, (NSUInteger)10);
+    for (NSUInteger i = 0; i < n; i++) {
+        SigApp *a = all[i];
+        SigAppTile *t = [[SigAppTile alloc] initWithApp:a];
+        t.tag = (NSInteger)i;
+        [t addTarget:self action:@selector(tileTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [hstack addArrangedSubview:t];
+    }
+    [self.stack addArrangedSubview:hs];
+    // Top 5
+    UILabel *tt = [[UILabel alloc] init]; tt.text = T(@"Top 5 cette semaine"); tt.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold]; tt.textColor = UIColor.labelColor;
+    [self.stack addArrangedSubview:tt];
+    UIView *topCard = sig_card_box();
+    UIStackView *rows = [[UIStackView alloc] init]; rows.axis = UILayoutConstraintAxisVertical; rows.translatesAutoresizingMaskIntoConstraints = NO;
+    [topCard addSubview:rows];
+    [NSLayoutConstraint activateConstraints:@[[rows.topAnchor constraintEqualToAnchor:topCard.topAnchor constant:4], [rows.bottomAnchor constraintEqualToAnchor:topCard.bottomAnchor constant:-4], [rows.leadingAnchor constraintEqualToAnchor:topCard.leadingAnchor], [rows.trailingAnchor constraintEqualToAnchor:topCard.trailingAnchor]]];
+    NSUInteger m = MIN(all.count, (NSUInteger)5);
+    for (NSUInteger i = 0; i < m; i++) {
+        SigApp *a = all[i];
+        UIControl *row = [[UIControl alloc] init]; row.translatesAutoresizingMaskIntoConstraints = NO; row.tag = (NSInteger)i;
+        [row addTarget:self action:@selector(rankTapped:) forControlEvents:UIControlEventTouchUpInside];
+        UILabel *rk = [[UILabel alloc] init]; rk.translatesAutoresizingMaskIntoConstraints = NO; rk.text = [NSString stringWithFormat:@"%lu", (unsigned long)(i+1)];
+        rk.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold]; rk.textColor = UIColor.secondaryLabelColor; rk.textAlignment = NSTextAlignmentCenter;
+        UIImageView *iv = [[UIImageView alloc] init]; sig_round_icon(iv, a.iconURL, 44);
+        UILabel *nm = [[UILabel alloc] init]; nm.translatesAutoresizingMaskIntoConstraints = NO; nm.text = a.name; nm.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold]; nm.textColor = UIColor.labelColor; nm.lineBreakMode = NSLineBreakByTruncatingTail;
+        UILabel *sb = [[UILabel alloc] init]; sb.translatesAutoresizingMaskIntoConstraints = NO;
+        sb.text = a.category.length ? [NSString stringWithFormat:@"%@ · %@", a.category, a.developer ?: @""] : (a.developer ?: @""); sb.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium]; sb.textColor = UIColor.secondaryLabelColor; sb.lineBreakMode = NSLineBreakByTruncatingTail;
+        for (UIView *v in @[rk, iv, nm, sb]) { v.userInteractionEnabled = NO; [row addSubview:v]; }
+        [NSLayoutConstraint activateConstraints:@[
+            [row.heightAnchor constraintEqualToConstant:62],
+            [rk.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:8], [rk.centerYAnchor constraintEqualToAnchor:row.centerYAnchor], [rk.widthAnchor constraintEqualToConstant:24],
+            [iv.leadingAnchor constraintEqualToAnchor:rk.trailingAnchor constant:6], [iv.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+            [nm.leadingAnchor constraintEqualToAnchor:iv.trailingAnchor constant:10], [nm.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-12], [nm.topAnchor constraintEqualToAnchor:row.topAnchor constant:12],
+            [sb.leadingAnchor constraintEqualToAnchor:nm.leadingAnchor], [sb.trailingAnchor constraintEqualToAnchor:nm.trailingAnchor], [sb.topAnchor constraintEqualToAnchor:nm.bottomAnchor constant:2],
+        ]];
+        [rows addArrangedSubview:row];
+    }
+    [self.stack addArrangedSubview:topCard];
+}
+- (void)openUpdates {
+    UpdateViewController *u = [[UpdateViewController alloc] init];
+    [self.navigationController pushViewController:u animated:YES];
+}
+- (void)featureTapped:(UITapGestureRecognizer *)g {
+    SigApp *a = objc_getAssociatedObject(g.view, "app");
+    if (a) sig_open_app_detail(self, a);
+}
+- (void)tileTapped:(UIControl *)c {
+    NSArray<SigApp *> *all = [sig_catalog_shared() copy];
+    if (c.tag >= 0 && (NSUInteger)c.tag < all.count) sig_open_app_detail(self, all[(NSUInteger)c.tag]);
+}
+- (void)rankTapped:(UIControl *)c {
+    NSArray<SigApp *> *all = [sig_catalog_shared() copy];
+    if (c.tag >= 0 && (NSUInteger)c.tag < all.count) sig_open_app_detail(self, all[(NSUInteger)c.tag]);
+}
+@end
+@interface SigSearchCell : UITableViewCell
+@property (nonatomic, strong) UIImageView *ico;
+@property (nonatomic, strong) UILabel *nm;
+@property (nonatomic, strong) UILabel *sb;
+@property (nonatomic, strong) UILabel *go;
+@end
+@implementation SigSearchCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (!self) return nil;
+    self.backgroundColor = sig_card_color();
+    self.contentView.backgroundColor = sig_card_color();
+    self.selectionStyle = UITableViewCellSelectionStyleNone;
+    self.ico = [[UIImageView alloc] init];
+    self.nm = [[UILabel alloc] init]; self.nm.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold]; self.nm.textColor = UIColor.labelColor;
+    self.sb = [[UILabel alloc] init]; self.sb.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium]; self.sb.textColor = UIColor.secondaryLabelColor;
+    self.go = [[UILabel alloc] init]; self.go.text = T(@"Voir"); self.go.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold]; self.go.textColor = sig_accent_color(); self.go.textAlignment = NSTextAlignmentRight;
+    for (UIView *v in @[self.ico, self.nm, self.sb, self.go]) { v.userInteractionEnabled = NO; [self.contentView addSubview:v]; }
+    self.ico.translatesAutoresizingMaskIntoConstraints = NO;
+    self.nm.translatesAutoresizingMaskIntoConstraints = NO; self.sb.translatesAutoresizingMaskIntoConstraints = NO; self.go.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.ico.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16], [self.ico.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor], [self.ico.widthAnchor constraintEqualToConstant:44], [self.ico.heightAnchor constraintEqualToConstant:44],
+        [self.nm.leadingAnchor constraintEqualToAnchor:self.ico.trailingAnchor constant:12], [self.nm.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:13], [self.nm.trailingAnchor constraintEqualToAnchor:self.go.leadingAnchor constant:-8],
+        [self.sb.leadingAnchor constraintEqualToAnchor:self.nm.leadingAnchor], [self.sb.topAnchor constraintEqualToAnchor:self.nm.bottomAnchor constant:2], [self.sb.trailingAnchor constraintEqualToAnchor:self.nm.trailingAnchor],
+        [self.go.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-18], [self.go.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor], [self.go.widthAnchor constraintEqualToConstant:44],
+    ]];
+    return self;
+}
+- (void)configure:(SigApp *)a {
+    self.nm.text = a.name;
+    self.sb.text = a.category.length ? [NSString stringWithFormat:@"%@ · %@", a.category, a.developer ?: @""] : (a.developer ?: @"");
+    self.ico.image = [SigIconLoader tile:nil size:44 symbol:@"app.fill"];
+    self.ico.layer.cornerRadius = 11; self.ico.layer.cornerCurve = kCACornerCurveContinuous; self.ico.clipsToBounds = YES;
+    self.ico.backgroundColor = sig_chip_bg_color(); self.ico.contentMode = UIViewContentModeScaleAspectFill;
+    UIImage *hit = a.iconURL.length ? [SigIconLoader cached:a.iconURL] : nil;
+    if (hit) self.ico.image = hit;
+    else if (a.iconURL.length) { __weak UIImageView *w = self.ico; [SigIconLoader load:a.iconURL completion:^(UIImage *img) { if (img) w.image = img; }]; }
+}
+@end
+
+@interface SigSearchViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, strong) UITextField *field;
+@property (nonatomic, strong) UITableView *table;
+@property (nonatomic, strong) NSArray<SigApp *> *results;
+@end
+@implementation SigSearchViewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    sig_apply_bg(self);
+    UILabel *title = [[UILabel alloc] init];
+    title.text = T(@"Recherche"); title.font = [UIFont systemFontOfSize:34 weight:UIFontWeightHeavy]; title.textColor = UIColor.labelColor;
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:title];
+    UIView *box = [[UIView alloc] init]; box.translatesAutoresizingMaskIntoConstraints = NO;
+    box.backgroundColor = sig_field_color(); box.layer.cornerRadius = 14; box.layer.cornerCurve = kCACornerCurveContinuous;
+    [self.view addSubview:box];
+    UIImageView *mg = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"]];
+    mg.tintColor = UIColor.secondaryLabelColor; mg.translatesAutoresizingMaskIntoConstraints = NO; [box addSubview:mg];
+    self.field = [[UITextField alloc] init]; self.field.translatesAutoresizingMaskIntoConstraints = NO;
+    self.field.placeholder = T(@"Apps, développeurs, catégories"); self.field.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    self.field.textColor = UIColor.labelColor; self.field.tintColor = sig_accent_color(); self.field.returnKeyType = UIReturnKeySearch;
+    self.field.clearButtonMode = UITextFieldViewModeAlways;
+    [self.field addTarget:self action:@selector(queryChanged) forControlEvents:UIControlEventEditingChanged];
+    [box addSubview:self.field];
+    self.table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.table.translatesAutoresizingMaskIntoConstraints = NO; self.table.backgroundColor = UIColor.clearColor;
+    self.table.separatorStyle = UITableViewCellSeparatorStyleNone; self.table.rowHeight = 70; self.table.dataSource = self; self.table.delegate = self;
+    self.table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    [self.table registerClass:SigSearchCell.class forCellReuseIdentifier:@"c"];
+    [self.view addSubview:self.table];
+    [NSLayoutConstraint activateConstraints:@[
+        [title.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:4], [title.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16], [title.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16],
+        [box.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:12], [box.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16], [box.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16], [box.heightAnchor constraintEqualToConstant:46],
+        [mg.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:13], [mg.centerYAnchor constraintEqualToAnchor:box.centerYAnchor], [mg.widthAnchor constraintEqualToConstant:18], [mg.heightAnchor constraintEqualToConstant:18],
+        [self.field.leadingAnchor constraintEqualToAnchor:mg.trailingAnchor constant:8], [self.field.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-10], [self.field.topAnchor constraintEqualToAnchor:box.topAnchor], [self.field.bottomAnchor constraintEqualToAnchor:box.bottomAnchor],
+        [self.table.topAnchor constraintEqualToAnchor:box.bottomAnchor constant:10], [self.table.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor], [self.table.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor], [self.table.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(queryChanged) name:kSigCatalogChanged object:nil];
+}
+- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self queryChanged]; }
+- (void)queryChanged {
+    NSString *q = [[self.field.text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    NSMutableArray *r = [NSMutableArray array];
+    for (SigApp *a in [sig_catalog_shared() copy]) {
+        if (!q.length) { [r addObject:a]; continue; }
+        NSString *hay = [[NSString stringWithFormat:@"%@ %@ %@", a.name ?: @"", a.developer ?: @"", a.category ?: @""] lowercaseString];
+        if ([hay rangeOfString:q].location != NSNotFound) [r addObject:a];
+    }
+    self.results = r;
+    [self.table reloadData];
+}
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return self.results.count; }
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    SigSearchCell *c = [tv dequeueReusableCellWithIdentifier:@"c" forIndexPath:ip];
+    [c configure:self.results[ip.row]];
+    return c;
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [self.view endEditing:YES];
+    sig_open_app_detail(self, self.results[ip.row]);
+}
+@end
+
+
 @interface SigTabBarController : UITabBarController
 @end
 @implementation SigTabBarController
@@ -6111,58 +6478,51 @@ static void sig_uncaught_handler(NSException *ex) {
 
 - (SigTabBarController *)makeTabs {
     SigTabBarController *tabs = [[SigTabBarController alloc] init];
+    SigDiscoverViewController *disc = [[SigDiscoverViewController alloc] init];
     SourcesViewController *src = [[SourcesViewController alloc] init];
-    UpdateViewController *upd = [[UpdateViewController alloc] init];
-    [upd loadViewIfNeeded]; // load the catalog observer for the tab badge
+    [src loadViewIfNeeded];
+    SigSearchViewController *search = [[SigSearchViewController alloc] init];
     FilesViewController *files = [[FilesViewController alloc] init];
     SettingsViewController *set = [[SettingsViewController alloc] init];
+    UINavigationController *n0 = [[UINavigationController alloc] initWithRootViewController:disc];
     UINavigationController *n1 = [[UINavigationController alloc] initWithRootViewController:src];
-    UINavigationController *nu = [[UINavigationController alloc] initWithRootViewController:upd];
+    UINavigationController *ns = [[UINavigationController alloc] initWithRootViewController:search];
     UINavigationController *n2 = [[UINavigationController alloc] initWithRootViewController:files];
     UINavigationController *n3 = [[UINavigationController alloc] initWithRootViewController:set];
-    n1.tabBarItem = [[UITabBarItem alloc] initWithTitle:T(@"Sources") image:[UIImage systemImageNamed:@"square.grid.2x2"] selectedImage:[UIImage systemImageNamed:@"square.grid.2x2.fill"]];
-    nu.tabBarItem = [[UITabBarItem alloc] initWithTitle:T(@"Mises à jour") image:[UIImage systemImageNamed:@"arrow.down.circle"] selectedImage:[UIImage systemImageNamed:@"arrow.down.circle.fill"]];
+    n0.tabBarItem = [[UITabBarItem alloc] initWithTitle:T(@"Découvrir") image:[UIImage systemImageNamed:@"sparkles"] selectedImage:[UIImage systemImageNamed:@"sparkles"]];
+    n1.tabBarItem = [[UITabBarItem alloc] initWithTitle:T(@"Apps") image:[UIImage systemImageNamed:@"square.grid.2x2"] selectedImage:[UIImage systemImageNamed:@"square.grid.2x2.fill"]];
+    ns.tabBarItem = [[UITabBarItem alloc] initWithTitle:T(@"Recherche") image:[UIImage systemImageNamed:@"magnifyingglass"] selectedImage:[UIImage systemImageNamed:@"magnifyingglass"]];
     n2.tabBarItem = [[UITabBarItem alloc] initWithTitle:T(@"Fichiers") image:[UIImage systemImageNamed:@"folder"] selectedImage:[UIImage systemImageNamed:@"folder.fill"]];
     n3.tabBarItem = [[UITabBarItem alloc] initWithTitle:T(@"Réglages") image:[UIImage systemImageNamed:@"gearshape"] selectedImage:[UIImage systemImageNamed:@"gearshape.fill"]];
-    if (@available(iOS 15.0, *)) {
+    for (UINavigationController *nc in @[n0, n1, ns, n2, n3]) {
         UINavigationBarAppearance *navAp = [[UINavigationBarAppearance alloc] init];
-        [navAp configureWithDefaultBackground];
-        navAp.backgroundEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
+        [navAp configureWithOpaqueBackground];
+        navAp.backgroundColor = sig_bg_color();
         navAp.shadowColor = UIColor.clearColor;
-        navAp.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold]};
-        navAp.largeTitleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:34 weight:UIFontWeightBold], NSForegroundColorAttributeName: UIColor.labelColor};
+        navAp.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightBold]};
+        navAp.largeTitleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:34 weight:UIFontWeightHeavy], NSForegroundColorAttributeName: UIColor.labelColor};
         UINavigationBarAppearance *navScroll = [[UINavigationBarAppearance alloc] init];
         [navScroll configureWithTransparentBackground];
         navScroll.shadowColor = UIColor.clearColor;
         navScroll.titleTextAttributes = navAp.titleTextAttributes;
         navScroll.largeTitleTextAttributes = navAp.largeTitleTextAttributes;
-        BOOL ios26 = [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){26, 0, 0}];
-        UITabBarAppearance *tabAp = [[UITabBarAppearance alloc] init];
-        [tabAp configureWithOpaqueBackground];
-        tabAp.backgroundColor = sig_tabbar_bg_color();
-        tabAp.shadowColor = sig_separator_color();
-        tabAp.stackedLayoutAppearance.normal.iconColor = UIColor.secondaryLabelColor;
-        tabAp.stackedLayoutAppearance.normal.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:10 weight:UIFontWeightMedium], NSForegroundColorAttributeName: UIColor.secondaryLabelColor};
-        tabAp.stackedLayoutAppearance.selected.iconColor = UIColor.systemBlueColor;
-        tabAp.stackedLayoutAppearance.selected.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold], NSForegroundColorAttributeName: UIColor.systemBlueColor};
-        tabAp.stackedLayoutAppearance.normal.iconColor = UIColor.secondaryLabelColor;
-        tabAp.stackedLayoutAppearance.normal.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold], NSForegroundColorAttributeName: UIColor.secondaryLabelColor};
-        tabAp.stackedLayoutAppearance.selected.iconColor = UIColor.systemBlueColor;
-        tabAp.stackedLayoutAppearance.selected.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:10 weight:UIFontWeightBold], NSForegroundColorAttributeName: UIColor.systemBlueColor};
-        for (UINavigationController *nc in @[n1, nu, n2, n3]) {
-            nc.navigationBar.standardAppearance = navAp;
-            nc.navigationBar.compactAppearance = navAp;
-            nc.navigationBar.scrollEdgeAppearance = navScroll;
-            nc.navigationBar.prefersLargeTitles = YES;
-            nc.navigationBar.tintColor = UIColor.systemBlueColor;
-        }
-        if (!ios26) {
-            tabs.tabBar.standardAppearance = tabAp;
-            if (@available(iOS 15.0, *)) tabs.tabBar.scrollEdgeAppearance = tabAp;
-        }
-        tabs.view.tintColor = UIColor.systemBlueColor;
+        nc.navigationBar.standardAppearance = navAp;
+        nc.navigationBar.compactAppearance = navAp;
+        nc.navigationBar.scrollEdgeAppearance = navScroll;
+        nc.navigationBar.tintColor = sig_accent_color();
     }
-    tabs.viewControllers = @[n1, nu, n2, n3];
+    UITabBarAppearance *tabAp = [[UITabBarAppearance alloc] init];
+    [tabAp configureWithOpaqueBackground];
+    tabAp.backgroundColor = sig_tabbar_bg_color();
+    tabAp.shadowColor = sig_separator_color();
+    tabAp.stackedLayoutAppearance.normal.iconColor = UIColor.secondaryLabelColor;
+    tabAp.stackedLayoutAppearance.normal.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold], NSForegroundColorAttributeName: UIColor.secondaryLabelColor};
+    tabAp.stackedLayoutAppearance.selected.iconColor = sig_accent_color();
+    tabAp.stackedLayoutAppearance.selected.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:10 weight:UIFontWeightBold], NSForegroundColorAttributeName: sig_accent_color()};
+    tabs.tabBar.standardAppearance = tabAp;
+    if (@available(iOS 15.0, *)) tabs.tabBar.scrollEdgeAppearance = tabAp;
+    tabs.view.tintColor = sig_accent_color();
+    tabs.viewControllers = @[n0, n1, ns, n2, n3];
     return tabs;
 }
 
