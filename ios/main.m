@@ -5317,7 +5317,7 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
     [super viewDidLoad];
     self.title=T(@"Journaux");
     sig_apply_bg(self);
-    UIBarButtonItem *share=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAction target:self action:@selector(share)];
+    UIBarButtonItem *share=[[UIBarButtonItem alloc] initWithTitle:T(@"Partager") style:UIBarButtonItemStylePlain target:self action:@selector(share)];
     UIBarButtonItem *trash=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemTrash target:self action:@selector(clear)];
     self.navigationItem.rightBarButtonItems=@[share,trash];
     self.tv=[[UITextView alloc] initWithFrame:self.view.bounds textContainer:nil];
@@ -5328,6 +5328,10 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
     [self.view addSubview:self.tv];
     [self reload];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(reload) name:UIApplicationWillEnterForegroundNotification object:nil];
+}
+- (void)viewWillAppear:(BOOL)animated{
+    [super viewWillAppear:animated];
+    [self.navigationController setNavigationBarHidden:NO animated:animated];
 }
 - (void)reload{
     NSString *path=sig_crash_log_path();
@@ -5400,6 +5404,7 @@ static NSComparisonResult sig_name_cmp(SigApp *a, SigApp *b) {
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self.navigationController setNavigationBarHidden:NO animated:animated];
     [self reloadSizes];
 }
 - (void)reloadSizes {
@@ -5612,6 +5617,7 @@ static NSTimeInterval g_sig_update_last_check = 0;
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self.navigationController setNavigationBarHidden:YES animated:animated];
     self.certs = sig_certs_load();
     [self.table reloadData];
     [self checkForUpdateSilently];
