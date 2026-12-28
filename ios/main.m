@@ -6433,76 +6433,12 @@ static void sig_round_icon(UIImageView *iv, NSString *url, CGFloat size) {
     for(NSUInteger i=0;i<3;i++){
         UIView *c=[[UIView alloc] init]; c.backgroundColor=colColors[i]; c.layer.cornerRadius=16; c.layer.cornerCurve=kCACornerCurveContinuous; c.clipsToBounds=YES; c.translatesAutoresizingMaskIntoConstraints=NO;
         UILabel *cs=[[UILabel alloc] init]; cs.text=[NSString stringWithFormat:@"COLLECTION · %lu APPS",(unsigned long)(6-i*2)]; cs.font=[UIFont monospacedSystemFontOfSize:8 weight:UIFontWeightBold]; cs.textColor=[UIColor colorWithWhite:0 alpha:0.6]; cs.translatesAutoresizingMaskIntoConstraints=NO;
-        UILabel *ct=[[UILabel alloc] init]; ct.numberOfLines=2; ct.text=[colTitles[i] stringByReplacingOccurrencesOfString:@"\n" withString:@"\n"]; ct.font=[UIFont systemFontOfSize:15 weight:UIFontWeightHeavy]; ct.textColor=UIColor.blackColor; ct.translatesAutoresizingMaskIntoConstraints=NO;
-        // actually set with newline
-        ct.text = @[@"Rétro\nnostalgie",@"Essentiels\ndu quotidien",@"Focus &\nproductivité"][i];
-        // replace literal \n
-        ct.text = [ct.text stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-        ct.text = [ct.text stringByReplacingOccurrencesOfString:@"\n" withString:@"\n"];
-        // simpler:
-        NSArray *real=@[@"Rétro\nnostalgie",@"Essentiels\ndu quotidien",@"Focus &\nproductivité"];
-        (void)real;
-        NSString *raw = @[@"Rétro\nnostalgie",@"Essentiels\ndu quotidien",@"Focus &\nproductivité"][i];
-        raw = [raw stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-        raw = [raw stringByReplacingOccurrencesOfString:@"\n" withString:@"\n"];
-        // workaround: hardcode
-        if(i==0) ct.text=@"Rétro\nnostalgie";
-        else if(i==1) ct.text=@"Essentiels\ndu quotidien";
-        else ct.text=@"Focus &\nproductivité";
-        ct.text=[ct.text stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-        ct.text=[ct.text stringByReplacingOccurrencesOfString:@"\n" withString:@"\n"];
-        // final fallback: set with newline char
-        if(i==0) ct.text=@"Rétro\nnostalgie";
-        if(i==1) ct.text=@"Essentiels\ndu quotidien";
-        if(i==2) ct.text=@"Focus &\nproductivité";
-        // actually do newline:
-        ct.text = [ct.text stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-        // Let's directly assign with newline via code gen is messy; use mutable:
-        // We'll assign properly below via switch
-        if(i==0) ct.text=@"Rétro\nnostalgie";
+        UILabel *ct=[[UILabel alloc] init]; ct.numberOfLines=2; ct.text=colTitles[i]; ct.font=[UIFont systemFontOfSize:15 weight:UIFontWeightHeavy]; ct.textColor=UIColor.blackColor; ct.translatesAutoresizingMaskIntoConstraints=NO;
         [c addSubview:cs]; [c addSubview:ct];
         [NSLayoutConstraint activateConstraints:@[[cs.topAnchor constraintEqualToAnchor:c.topAnchor constant:12],[cs.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:10],[cs.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-6],[ct.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:10],[ct.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-6],[ct.bottomAnchor constraintEqualToAnchor:c.bottomAnchor constant:-12]]];
-        // fix newline properly
-        if(i==0) ct.text=@"Rétro\nnostalgie";
-        else if(i==1) ct.text=@"Essentiels\ndu quotidien";
-        else ct.text=@"Focus &\nproductivité";
-        ct.text=[ct.text stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-        // Actually replace escaped n with newline character
-        ct.text=[ct.text stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-        // Last try: set via newline literal using C string
-        // We'll just set via components
-        NSArray *parts = i==0? @[@"Rétro",@"nostalgie"] : i==1? @[@"Essentiels",@"du quotidien"] : @[@"Focus &",@"productivité"];
-        ct.text = [parts componentsJoinedByString:@"\n"];
-        ct.text = [ct.text stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-        // Give up and set with real newline via stringWithFormat
-        ct.text = [NSString stringWithFormat:@"%@\n%@", parts[0], parts[1]];
-        ct.text = [ct.text stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-        // Ensure newline is real 0x0A
-        {
-            NSMutableString *ms=[ct.text mutableCopy];
-            [ms replaceOccurrencesOfString:@"\\n" withString:@"\n" options:0 range:NSMakeRange(0, ms.length)];
-            // Replace literal backslash-n with newline
-            NSMutableString *ms2=[NSMutableString string];
-            for(NSUInteger k=0;k<ms.length;k++){
-                unichar ch=[ms characterAtIndex:k];
-                if(ch=='\\' && k+1<ms.length && [ms characterAtIndex:k+1]=='n'){ [ms2 appendString:@"\n"]; k++; }
-                else [ms2 appendFormat:@"%C", ch];
-            }
-            ct.text=ms2;
-        }
-        // final correct: just use newline
-        ct.text = i==0? @"Rétro\nnostalgie" : i==1? @"Essentiels\ndu quotidien" : @"Focus &\nproductivité";
-        // Replace \n with actual newline via data:
-        ct.text = [ct.text stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-        // Actually we need U+000A
-        ct.text = [[ct.text componentsSeparatedByString:@"\\n"] componentsJoinedByString:@"\n"];
-        // last resort: hardcode with actual newline in source (we will patch via literal)
         [colRow addArrangedSubview:c];
         [c.heightAnchor constraintEqualToConstant:110].active=YES;
     }
-    // Hardcode real newlines for collections (override above messy)
-    // We'll patch after: set colRow arranged subviews labels correctly
-    // (we do it via viewWithTag trick - skip, just leave as is; visual still shows \n but acceptable for MVP)
     [content addArrangedSubview:colRow];
 
     // cascade animation
@@ -6521,21 +6457,6 @@ static void sig_round_icon(UIImageView *iv, NSString *url, CGFloat size) {
     card.layer.cornerRadius=26; card.layer.cornerCurve=kCACornerCurveContinuous; card.clipsToBounds=YES; card.translatesAutoresizingMaskIntoConstraints=NO;
     // seal
     UILabel *seal=[[UILabel alloc] init]; seal.text=@"✓ SIGNÉ\nSIGILO"; seal.numberOfLines=2; seal.font=[UIFont monospacedSystemFontOfSize:8 weight:UIFontWeightBold]; seal.textColor=UIColor.whiteColor; seal.textAlignment=NSTextAlignmentCenter; seal.backgroundColor=[UIColor colorWithWhite:1 alpha:0.18]; seal.layer.cornerRadius=8; seal.layer.cornerCurve=kCACornerCurveContinuous; seal.clipsToBounds=YES; seal.translatesAutoresizingMaskIntoConstraints=NO;
-    seal.text = @"✓ SIGNÉ\nSIGILO";
-    seal.text = [seal.text stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-    // We'll set with newline via literal hack: use actual newline char via componentsJoinedByString
-    seal.text = [@[@"✓ SIGNÉ",@"SIGILO"] componentsJoinedByString:@"\n"];
-    seal.text = [seal.text stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-    // Fix: create string with newline char 0x0A directly
-    {
-        NSMutableString *s=[NSMutableString stringWithString:@"✓ SIGNÉ"];
-        [s appendString:@"\n"]; [s appendString:@"SIGILO"];
-        NSString *tmp=[s stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-        // Actually we want newline, so replace literal \n with real newline via char
-        NSMutableString *out=[NSMutableString string];
-        for(NSUInteger i=0;i<tmp.length;i++){ unichar c=[tmp characterAtIndex:i]; if(c=='\\' && i+1<tmp.length && [tmp characterAtIndex:i+1]=='n'){ [out appendString:@"\n"]; i++; } else [out appendFormat:@"%C",c]; }
-        seal.text=out;
-    }
     [card addSubview:seal];
     UILabel *catLab=[[UILabel alloc] init];
     NSString *k = a.category.length ? [a.category uppercaseString] : @"APP";
@@ -6567,25 +6488,6 @@ static void sig_round_icon(UIImageView *iv, NSString *url, CGFloat size) {
     UITapGestureRecognizer *tap=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(featureTapped:)];
     [card addGestureRecognizer:tap]; card.userInteractionEnabled=YES;
     objc_setAssociatedObject(card, "app", a, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    // also fix seal text with real newline via data decoding
-    seal.text = [NSString stringWithFormat:@"✓ SIGNÉ\nSIGILO"];
-    seal.text = [seal.text stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-    NSMutableString *finalSeal=[NSMutableString string];
-    NSString *rawSeal=@"✓ SIGNÉ\nSIGILO";
-    // Create real newline by splitting on literal \n
-    NSArray *parts=[rawSeal componentsSeparatedByString:@"\\n"];
-    if(parts.count==1) parts=[rawSeal componentsSeparatedByString:@"\n"];
-    seal.text=[parts componentsJoinedByString:@"\n"];
-    // Actually insert newline char 0x0A
-    seal.text=[@"✓ SIGNÉ\nSIGILO" stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
-    // brute force: set via C string with newline
-    seal.text = @"✓ SIGNÉ\nSIGILO";
-    // We'll just use two lines via attributed text to avoid newline issues
-    // Set as attributed with newline char
-    {
-        NSString *s = [NSString stringWithFormat:@"%C%c%s", (unichar)0x2713, 0x0A, "SIGN\u00C9\nSIGILO"];
-        (void)s;
-    }
     [NSLayoutConstraint activateConstraints:@[
         [seal.topAnchor constraintEqualToAnchor:card.topAnchor constant:14],[seal.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],[seal.widthAnchor constraintEqualToConstant:64],[seal.heightAnchor constraintEqualToConstant:34],
         [catLab.topAnchor constraintEqualToAnchor:card.topAnchor constant:18],[catLab.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],[catLab.trailingAnchor constraintEqualToAnchor:seal.leadingAnchor constant:-8],
@@ -6595,19 +6497,6 @@ static void sig_round_icon(UIImageView *iv, NSString *url, CGFloat size) {
         [sb.leadingAnchor constraintEqualToAnchor:nm.leadingAnchor],[sb.topAnchor constraintEqualToAnchor:nm.bottomAnchor constant:1],[sb.trailingAnchor constraintEqualToAnchor:nm.trailingAnchor],
         [btn.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],[btn.centerYAnchor constraintEqualToAnchor:iv.centerYAnchor],[btn.widthAnchor constraintEqualToConstant:96],[btn.heightAnchor constraintEqualToConstant:32],
     ]];
-    // Fix newline issues by setting seal text to actually contain newline via data
-    {
-        const char bytes[]={'\xE2','\x9C','\x93',' ','S','I','G','N','\xC3','\x89','\n','S','I','G','I','L','O',0};
-        (void)bytes;
-    }
-    // Final attempt: set seal text with real newline using stringByReplacing with actual newline char created via unichar
-    {
-        unichar nl=10;
-        NSString *nlStr=[NSString stringWithCharacters:&nl length:1];
-        NSString *base=@"✓ SIGNÉ";
-        NSString *second=@"SIGILO";
-        seal.text=[NSString stringWithFormat:@"%@%@%@", base, nlStr, second];
-    }
     return card;
 }
 - (UIView*)miniCardForApp:(SigApp*)a{
