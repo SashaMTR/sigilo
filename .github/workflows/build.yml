@@ -24,7 +24,6 @@ jobs:
           git clone --depth 1 https://github.com/theos/sdks /tmp/sdks
           SDK=/tmp/sdks/iPhoneOS16.5.sdk
           git clone --depth 1 https://github.com/khcrysalis/Zsign-Package /tmp/zsign-pkg
-          patch -d /tmp/zsign-pkg -p4 < tools/zsign-bundle-prov.patch
           curl -fsSL -o /tmp/openssl.zip https://github.com/krzyzanowskim/OpenSSL/releases/download/3.3.3001/OpenSSL.xcframework.zip
           unzip -q /tmp/openssl.zip -d /tmp/openssl
           FW=$(find /tmp/openssl -path '*ios-arm64*/OpenSSL.framework' -type d | head -1)
